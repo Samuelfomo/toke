@@ -56,19 +56,22 @@
             <input v-model.number="selectedSeats" type="number" :min="preview.minimum_seats || 1" :max="preview.maximum_seats || undefined" step="1" class="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3" :disabled="previewLoading" />
           </label>
           <p class="text-xs text-slate-600 sm:col-span-2">Le récapitulatif est actualisé lorsque vous changez la durée ou le nombre de collaborateurs.</p>
-          <p v-if="preview.suggested_seats_provisional" class="text-sm text-amber-900 sm:col-span-2">Le nombre proposé est provisoire : vérifiez-le avant votre demande.</p>
+          <p v-if="preview.suggested_seats_provisional === true" class="text-sm text-amber-900 sm:col-span-2">Le nombre proposé est provisoire : vérifiez-le avant votre demande.</p>
+          <p v-else-if="preview.suggested_seats_provisional == null" class="text-sm text-slate-600 sm:col-span-2">Caractère provisoire de la capacité proposée indisponible.</p>
+          <p class="text-sm text-slate-700 sm:col-span-2">Période de référence {{ formatDate(preview.reference_period_start, calendarTimezone || preview.calendar_timezone) }} — {{ formatDate(preview.reference_period_end, calendarTimezone || preview.calendar_timezone) }} · {{ preview.reference_period_closed === true ? 'Clôturée' : preview.reference_period_closed === false ? 'En cours' : 'Clôture inconnue' }}.</p>
+          <p class="text-sm text-slate-700 sm:col-span-2">Complétude des données : {{ dataCompletenessLabel }}. Délai de grâce : {{ preview.grace_days ?? 'Non communiqué' }} jours. Échéance : {{ formatDate(preview.payment_due_date, calendarTimezone || preview.calendar_timezone) }}.</p>
         </div>
         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <article class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
             <p class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Période actuelle</p>
-            <p class="mt-2 text-base font-bold text-slate-950">Jusqu’au {{ formatDate(currentPeriodEnd) }}</p>
+            <p class="mt-2 text-base font-bold text-slate-950">Jusqu’au {{ formatDate(currentPeriodEnd, calendarTimezone) }}</p>
             <p class="mt-1 text-xs leading-5 text-slate-500">Votre période actuellement couverte.</p>
           </article>
 
           <article class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
             <p class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Prochaine période</p>
-            <p class="mt-2 text-base font-bold text-slate-950">{{ formatDate(preview.period_start) }}</p>
-            <p class="mt-1 text-xs leading-5 text-slate-500">au {{ formatDate(preview.period_end) }}</p>
+            <p class="mt-2 text-base font-bold text-slate-950">{{ formatDate(preview.period_start, calendarTimezone || preview.calendar_timezone) }}</p>
+            <p class="mt-1 text-xs leading-5 text-slate-500">au {{ formatDate(preview.period_end, calendarTimezone || preview.calendar_timezone) }}</p>
           </article>
 
           <article class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
@@ -110,7 +113,7 @@
                 </div>
                 <div class="flex items-center justify-between gap-4 py-3">
                   <dt class="text-sm text-slate-600">Sous-total hors taxes</dt>
-                  <dd class="text-sm font-bold text-slate-950">{{ formatMoney(preview.subtotal_usd, 'USD') }}</dd>
+                  <dd class="text-sm font-bold text-slate-950">{{ formatMoney(preview.subtotal_local, billingCurrency) }}</dd>
                 </div>
                 <div v-if="preview.tax_amount_local != null" class="flex items-center justify-between gap-4 py-3">
                   <dt class="text-sm text-slate-600">Taxes</dt>
@@ -145,7 +148,7 @@
             <dl class="mt-5 space-y-4">
               <div>
                 <dt class="text-xs font-semibold text-slate-500">Période</dt>
-                <dd class="mt-1 text-sm font-bold text-slate-900">{{ formatDate(preview.period_start) }} — {{ formatDate(preview.period_end) }}</dd>
+                <dd class="mt-1 text-sm font-bold text-slate-900">{{ formatDate(preview.period_start, calendarTimezone || preview.calendar_timezone) }} — {{ formatDate(preview.period_end, calendarTimezone || preview.calendar_timezone) }}</dd>
               </div>
               <div>
                 <dt class="text-xs font-semibold text-slate-500">Collaborateurs couverts</dt>
@@ -210,7 +213,7 @@
           <dl class="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
             <div class="flex items-center justify-between gap-4 py-2">
               <dt class="text-sm text-slate-600">Période</dt>
-              <dd class="text-right text-sm font-bold text-slate-900">{{ formatDate(preview?.period_start) }} — {{ formatDate(preview?.period_end) }}</dd>
+              <dd class="text-right text-sm font-bold text-slate-900">{{ formatDate(preview?.period_start, calendarTimezone || preview?.calendar_timezone) }} — {{ formatDate(preview?.period_end, calendarTimezone || preview?.calendar_timezone) }}</dd>
             </div>
             <div class="flex items-center justify-between gap-4 py-2">
               <dt class="text-sm text-slate-600">Collaborateurs</dt>
@@ -230,7 +233,7 @@
             <button type="button" class="min-h-11 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700" :disabled="prepareLoading" @click="confirmationOpen = false">
               Modifier
             </button>
-            <button type="button" class="min-h-11 rounded-xl bg-[#004AAD] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50" :disabled="prepareLoading" @click="confirmPrepare">
+            <button type="button" class="min-h-11 rounded-xl bg-[#004AAD] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50" :disabled="prepareLoading || !canConfirm" @click="confirmPrepare">
               {{ prepareLoading ? 'Enregistrement…' : 'Confirmer' }}
             </button>
           </div>
@@ -242,12 +245,14 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { businessStatusLabel, formatBusinessMoney } from '@/utils/licensePresentation'
 import type { PaymentMethodData, RenewalPreviewData } from '@/service/LicenseService'
 
 const props = defineProps<{
   preview: RenewalPreviewData | null
   paymentMethods: PaymentMethodData[]
   tenantCurrency?: string | null
+  calendarTimezone?: string | null
   currentPeriodEnd?: string | null
   previewLoading?: boolean
   prepareLoading?: boolean
@@ -264,11 +269,18 @@ const emit = defineEmits<{
 
 const selectedPaymentMethod = ref('')
 const confirmationOpen = ref(false)
-const preparationEnabled = false // À lever seulement après mise en place des habilitations côté BFF.
+const preparationEnabled = false
 const selectedMonths = ref<number | null>(null)
 const selectedSeats = ref<number | null>(null)
 const allowedMonths = computed<number[]>(() => props.preview?.allowed_billing_cycle_months?.length ? props.preview.allowed_billing_cycle_months : [1, 3, 6, 12])
 let selectionInitialized = false
+watch(() => props.preview?.license_guid, () => {
+  selectionInitialized = false
+  selectedMonths.value = null
+  selectedSeats.value = null
+  selectedPaymentMethod.value = ''
+  confirmationOpen.value = false
+})
 watch(() => props.preview, (value) => {
   if (!value) return
   if (!selectionInitialized) {
@@ -288,8 +300,9 @@ const billingCurrency = computed(() => String(props.preview?.billing_currency_co
 
 const compatiblePaymentMethods = computed(() => {
   const currency = billingCurrency.value
-  if (!currency) return props.paymentMethods
+  if (!currency) return props.paymentMethods.filter(method => method.active === true)
   return props.paymentMethods.filter((method) => {
+    if (method.active !== true) return false
     const supported = method.supported_currencies
     if (!supported) return true
     const currencies = Array.isArray(supported) ? supported : [supported]
@@ -297,7 +310,8 @@ const compatiblePaymentMethods = computed(() => {
   })
 })
 
-const selectedMethod = computed(() => compatiblePaymentMethods.value.find((method) => String(method.guid) === selectedPaymentMethod.value) ?? null)
+const selectedMethod = computed(() => compatiblePaymentMethods.value.find((method) => String(method.guid) === selectedPaymentMethod.value && method.active === true) ?? null)
+const dataCompletenessLabel = computed(() => props.preview?.data_completeness ? businessStatusLabel(props.preview.data_completeness) : 'Indisponible')
 const selectedPaymentMethodName = computed(() => selectedMethod.value?.name || selectedMethod.value?.code || (selectedPaymentMethod.value ? 'Moyen sélectionné' : 'À sélectionner'))
 
 const cycleLabel = computed(() => {
@@ -325,15 +339,19 @@ const seatExplanation = computed(() => {
 })
 
 const finalTotal = computed(() => props.preview?.amount_to_pay_local ?? props.preview?.total_amount_local ?? null)
-const hasFinalTotal = computed(() => finalTotal.value !== null && finalTotal.value !== undefined && finalTotal.value !== '' && Boolean(billingCurrency.value))
-const finalTotalLabel = computed(() => hasFinalTotal.value ? formatMoney(finalTotal.value, billingCurrency.value) : 'Indisponible')
+const validFinalTotal = computed(() => finalTotal.value !== null && finalTotal.value !== undefined && finalTotal.value !== '' && Number.isFinite(Number(finalTotal.value)) && Boolean(billingCurrency.value))
+const hasFinalTotal = computed(() => finalTotal.value !== null && finalTotal.value !== undefined && finalTotal.value !== '')
+const finalTotalLabel = computed(() => validFinalTotal.value ? formatBusinessMoney(finalTotal.value, billingCurrency.value) : hasFinalTotal.value ? 'Montant invalide' : 'Indisponible')
 
 const canConfirm = computed(() => Boolean(
   preparationEnabled &&
   props.preview &&
   selectedPaymentMethod.value &&
+  selectedMethod.value?.active === true &&
+  allowedMonths.value.includes(selectedMonths.value ?? -1) &&
+  Number.isInteger(selectedSeats.value) && selectedSeats.value! >= (props.preview?.minimum_seats ?? 1) && selectedSeats.value! <= (props.preview?.maximum_seats ?? 32767) &&
   compatiblePaymentMethods.value.length &&
-  hasFinalTotal.value &&
+  validFinalTotal.value &&
   !props.preview.reconciliation_required &&
   props.preview.can_prepare !== false &&
   !props.prepareLoading &&
@@ -348,6 +366,9 @@ watch(() => props.preview?.license_guid, () => {
 watch(selectedPaymentMethod, () => {
   confirmationOpen.value = false
 })
+watch(compatiblePaymentMethods, methods => {
+  if (selectedPaymentMethod.value && !methods.some(method => String(method.guid) === selectedPaymentMethod.value && method.active === true)) selectedPaymentMethod.value = ''
+})
 
 function confirmPrepare() {
   if (!canConfirm.value || !selectedPaymentMethod.value) return
@@ -356,11 +377,11 @@ function confirmPrepare() {
   emit('prepare', selectedPaymentMethod.value, { billing_cycle_months: selectedMonths.value, requested_seats: selectedSeats.value })
 }
 
-function formatDate(value?: string | null): string {
+function formatDate(value?: string | null, timeZone?: string | null): string {
   if (!value) return 'Non disponible'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'Non disponible'
-  return new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium' }).format(date)
+  return new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeZone: timeZone || 'UTC' }).format(date)
 }
 
 function formatInteger(value: unknown): string {

@@ -6,7 +6,7 @@
         <h3 class="mt-1 text-lg font-bold text-slate-950">Licences des collaborateurs</h3>
         <p class="mt-1 text-sm text-slate-500">Vue organisationnelle réservée aux rôles RH/Admin autorisés.</p>
       </div>
-      <button type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="$emit('refresh')">Actualiser</button>
+      <button type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50" @click="emit('refresh')">Actualiser</button>
     </div>
 
     <div v-if="loading" class="space-y-3 p-5 sm:p-6">
@@ -28,11 +28,11 @@
         </thead>
         <tbody class="divide-y divide-slate-100 bg-white">
           <tr v-for="item in licenses" :key="String(item.guid)">
-            <td class="px-5 py-3"><p class="font-bold text-slate-900">{{ item.employee_code || 'Sans matricule' }}</p><p class="text-xs text-slate-500">{{ item.employee }}</p></td>
-            <td class="px-5 py-3 font-semibold text-slate-700">{{ item.contractual_status || 'N/D' }}</td>
-            <td class="px-5 py-3 text-slate-700">{{ item.computed_billing_status || 'N/D' }}</td>
-            <td class="px-5 py-3 text-slate-600">{{ formatDate(item.activation_date) }}</td>
-            <td class="px-5 py-3 text-slate-600">{{ formatDate(item.last_activity_date) }}</td>
+            <td class="px-5 py-3"><p class="font-bold text-slate-900">{{ employeeLabel(item) }}</p><p class="text-xs text-slate-500">{{ item.employee_code || 'Matricule indisponible' }}</p></td>
+            <td class="px-5 py-3 font-semibold text-slate-700">{{ businessStatusLabel(item.contractual_status) }}</td>
+            <td class="px-5 py-3 text-slate-700">{{ businessStatusLabel(item.computed_billing_status) }}</td>
+            <td class="px-5 py-3 text-slate-600">{{ formatBusinessDate(item.activation_date) }}</td>
+            <td class="px-5 py-3 text-slate-600">{{ formatBusinessDate(item.last_activity_date) }}</td>
           </tr>
         </tbody>
       </table>
@@ -47,14 +47,15 @@
 
 <script setup lang="ts">
 import type { EmployeeLicenseData } from '@/service/LicenseService'
+import { useTeamStore } from '@/stores/teamStore'
+import { businessStatusLabel, formatBusinessDate } from '@/utils/licensePresentation'
 
 defineProps<{ licenses: EmployeeLicenseData[]; count: number; loading: boolean; error: string | null }>()
-defineEmits<{ refresh: [] }>()
-
-function formatDate(value?: string | null) {
-  if (!value) return 'Non disponible'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return 'Non disponible'
-  return new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium' }).format(date)
+const emit = defineEmits<{ refresh: [] }>()
+const teamStore = useTeamStore()
+function employeeLabel(item: EmployeeLicenseData) {
+  const found = teamStore.employees.find(employee => String(employee.guid) === String(item.employee))
+  return found?.name || 'Nom indisponible'
 }
+
 </script>

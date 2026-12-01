@@ -61,6 +61,54 @@ function response(done) {
     },
   };
 }
+
+test('memo media validates bytes, stores privately and resolves historic tenant files', async () => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'toke-memo-media-'));
+  const legacyDirectory = path.join(root, 'attachments');
+  const { prepareMemoFiles, memoAttachments, storeMemoFiles, openMemoFile, parseMemoUpload } = load(
+    'packages/api/src/tenant/memos/media.ts', {
+      'node:crypto': require('node:crypto'),
+      'node:fs': fs,
+      'node:path': { default: path },
+      multer: { default: require('multer') },
+      sequelize: require('sequelize'),
+      '../../utils/upload.js': { BASE_UPLOAD_DIR: legacyDirectory },
+      './reads.service.js': { MemoReadError },
+    },
+  );
+  const command = '00000000-0000-4000-8000-000000000001';
+  const pdf = Buffer.from('%PDF-1.7\nfixture');
+  try {
+    const form = new FormData();
+    form.append('command', JSON.stringify({ action: 'CREATE', commandId: command }));
+    form.append('files', new Blob([pdf], { type: 'application/pdf' }), 'pièce.pdf');
+    const packet = new Request('https://fixture.invalid/memo/commands', { method: 'POST', body: form });
+    const bytes = Buffer.from(await packet.arrayBuffer());
+    const req = require('node:stream').Readable.from([bytes]);
+    req.headers = { 'content-type': packet.headers.get('content-type'), 'content-length': String(bytes.length) };
+    req.header = name => req.headers[name];
+    const parsed = await parseMemoUpload(req, {});
+    assert.equal(parsed.body.commandId, command);
+    const prepared = prepareMemoFiles(command, parsed.files);
+    await storeMemoFiles('8', prepared);
+    const [entry] = memoAttachments(prepared[0].entry, 'a.invalid');
+    assert.equal(entry.mime, 'application/pdf');
+    assert.equal(entry.name, 'pièce.pdf');
+    const opened = await openMemoFile('8', entry);
+    const chunks = [];
+    for await (const chunk of opened.stream) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), pdf);
+    assert.equal(opened.mime, 'application/octet-stream');
+    await assert.rejects(() => openMemoFile('9', entry), { status: 404 });
+    assert.throws(() => prepareMemoFiles(command, [{ originalname: 'exemple.pdf', buffer: Buffer.from('invalid'), size: 7 }]),
+      { status: 415 });
+    const legacy = { type: 'link', content: 'https://a.invalid/upload/f/1795650000000-12.pdf' };
+    assert.equal(memoAttachments(legacy, 'a.invalid')[0]?.legacy, true);
+    assert.deepEqual(memoAttachments(legacy, 'b.invalid'), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 function setup(
   env = local,
   {
@@ -80,6 +128,7 @@ function setup(
     'packages/api/src/middle/memo-b2-reads.ts',
     {
       'node:crypto': require('node:crypto'),
+      'node:stream/promises': require('node:stream/promises'),
       '../tenant/memos/writes.service.js': {
         MemoWritesService: {
           run: async (actor, route, body) => {
@@ -189,6 +238,7 @@ function setup(
   const bff = load(
     'packages/backend/src/tools/memo-manager-reads.ts',
     {
+      'node:stream/promises': require('node:stream/promises'),
       '../services/memo.socket.bridge.service.js': {
         MemoSocketBridgeService: {
           async createBridgeTicket(readState) {

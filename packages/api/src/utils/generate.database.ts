@@ -2,6 +2,7 @@ import { Sequelize } from 'sequelize';
 
 import { TableInitializer } from '../tenant/database/db.initializer.js';
 import TenantManager from '../tenant/database/db.tenant-manager.js';
+import { migrateTenant } from './tenant-migrations.js';
 
 export default class ManageTenantDatabase {
   static async createDatabase(
@@ -18,32 +19,39 @@ export default class ManageTenantDatabase {
         port: parseInt(process.env.DB_PORT || '5432'),
         dialect: 'postgres',
         logging: false,
+        pool: { max: 1, min: 1 },
       },
     );
 
     try {
       await sequelize.authenticate();
 
-      // 1️⃣ Créer l’utilisateur si inexistant
-      await sequelize.query(`
-        DO $$
-        BEGIN
-          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${database_username}') THEN
-            EXECUTE format('CREATE ROLE %I WITH LOGIN PASSWORD %L', '${database_username}', '${database_password}');
-          END IF;
-        END
-        $$;
-      `);
+      await sequelize.query('SELECT pg_advisory_lock(3704, hashtext($database))', {
+        bind: { database: database_name },
+      });
+      const qi = sequelize.getQueryInterface();
+      const database = qi.quoteIdentifier(database_name);
+      const username = qi.quoteIdentifier(database_username);
+      const [roles] = await sequelize.query(`SELECT rolcanlogin AND NOT
+        (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR pg_has_role(oid,current_user,'MEMBER')) AS safe
+        FROM pg_roles WHERE rolname=$username`, {
+        bind: { username: database_username },
+      });
+      const [runtime] = roles as Array<{ safe: boolean }>;
+      if (runtime && !runtime.safe) return { success: false, error: 'TENANT_PROVISIONING_RUNTIME_ROLE_INVALID' };
+      if (!runtime)
+        await sequelize.query(`CREATE ROLE ${username} LOGIN PASSWORD ${sequelize.escape(database_password)}`);
 
       // 2️⃣ Vérifier si la base existe déjà
       const [results] = await sequelize.query(
-        `SELECT 1 FROM pg_database WHERE datname = '${database_name}'`,
+        'SELECT 1 FROM pg_database WHERE datname=$database',
+        { bind: { database: database_name } },
       );
 
       if ((results as any[]).length === 0) {
         await sequelize.query(`
-          CREATE DATABASE "${database_name}"
-          OWNER "${database_username}"
+          CREATE DATABASE ${database}
+          OWNER ${username}
           ENCODING 'UTF8'
           CONNECTION LIMIT -1;
         `);
@@ -51,7 +59,7 @@ export default class ManageTenantDatabase {
 
       // 3️⃣ Donner les droits
       await sequelize.query(
-        `GRANT ALL PRIVILEGES ON DATABASE "${database_name}" TO "${database_username}";`,
+        `GRANT ALL PRIVILEGES ON DATABASE ${database} TO ${username};`,
       );
 
       console.log(`✅ Base "${database_name}" et utilisateur "${database_username}" créés`);
@@ -65,10 +73,10 @@ export default class ManageTenantDatabase {
 
       return { success: true, created: (results as any[]).length === 0 };
     } catch (error: any) {
-      console.error(`❌ Erreur création DB:`, error);
+      console.error('TENANT_DATABASE_PROVISIONING_FAILED', { code: error.original?.code });
       return {
         success: false,
-        error: error.message || 'Unknown error occurred during database creation',
+        error: error.original?.code ?? 'TENANT_DATABASE_PROVISIONING_FAILED',
       };
     } finally {
       await sequelize.close();
@@ -152,7 +160,8 @@ export default class ManageTenantDatabase {
     database_username: string,
     database_password: string,
   ): Promise<void> {
-    return TenantManager.runTenantOperation(subdomain, async () => {
+    return migrateTenant({ host, port, database: database_name, username: database_username }, () =>
+      TenantManager.runTenantOperation(subdomain, async () => {
       try {
         console.log('🗄️ Initialisation de la base de données...');
 
@@ -168,14 +177,14 @@ export default class ManageTenantDatabase {
         // const sequelize = await TenantManager.getConnection();
         //
         // // 2. Initialiser toutes les tables (statique)
-        await TableInitializer.initialize(connection); // ou sequelize
+        await TableInitializer.initialize(connection, { mode: 'provision' });
 
         console.log('✅ Base de données initialisée');
       } catch (error) {
         console.error('❌ Erreur initialisation DB:', error);
         throw error;
       }
-    });
+    }));
   }
 
   // static async activateExtensions(

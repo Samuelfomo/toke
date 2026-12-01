@@ -59,10 +59,15 @@ export interface MemoCapabilities {
     reject?: boolean;
     revoke?: boolean;
 }
+export interface MemoAttachment {
+    id: string;
+    name: string;
+    mime: string;
+}
 export type MemoCommand =
     | { action: 'CREATE'; targetGuid: string; type: string; title: string; text: string }
     | ({ guid: string; version: string | null } & (
-        { action: 'EDIT'; title: string; text: string } |
+        { action: 'EDIT'; title: string; text: string; retain?: string[] } |
         { action: 'REPLY'; text: string } |
         { action: 'SUBMIT' | 'APPROVE' | 'REJECT' | 'REVOKE' }
     ));
@@ -85,13 +90,31 @@ export default class MemoService {
         return response.data.recipients;
     }
 
-    static async command(command: MemoCommand, commandId: string): Promise<{ guid: string; version: string }> {
+    static async command(command: MemoCommand, commandId: string, upload?: {
+        files: File[]; signal?: AbortSignal; progress?: (percent: number) => void;
+    }): Promise<{ guid: string; version: string }> {
+        const payload = { ...command, commandId };
+        let data: FormData | typeof payload = payload;
+        if (upload?.files.length) {
+            data = new FormData();
+            data.append('command', JSON.stringify(payload));
+            for (const file of upload.files) data.append('files', file);
+        }
         const response = await apiRequest<ApiResponse<{ guid: string; version: string }>>({
-            path: `${baseUrl}/commands`, method: 'POST', data: { ...command, commandId },
+            path: `${baseUrl}/commands`, method: 'POST', data, signal: upload?.signal,
+            ...(data instanceof FormData ? { headers: { 'Content-Type': false },
+                onUploadProgress: event => {
+                    if (event.total) upload?.progress?.(Math.min(100, Math.round(event.loaded / event.total * 100)));
+                } } : {}),
         });
         if (!response.success || !response.data?.guid || !response.data.version)
             throw new Error('Confirmation du serveur indisponible.');
         return response.data;
+    }
+
+    static async media(guid: string, id: string, signal?: AbortSignal): Promise<Blob> {
+        return apiRequest<Blob>({ path: `${baseUrl}/${encodeURIComponent(guid)}/media/${encodeURIComponent(id)}`,
+            method: 'GET', responseType: 'blob', signal });
     }
     static async loadFiles(url: string): Promise<Blob> {
         const normalizedUrl = url?.trim();

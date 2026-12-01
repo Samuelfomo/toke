@@ -7,7 +7,6 @@
       <p class="lead">{{ description }}</p>
 
       <div v-if="phase === 'ACTIVATION_PENDING'" class="activation-detail">
-        <div><span>Paiement</span><strong>Confirmé</strong></div>
         <div><span>Préparation de l’espace</span><strong>{{ provisioningLabel }}</strong></div>
       </div>
 
@@ -29,11 +28,11 @@
       </div>
 
       <div v-else-if="phase === 'READY' && !readyUrl" class="message message--warning">
-        Votre espace est prêt, mais son adresse d’accès n’est pas encore disponible. Actualisez dans quelques instants.
+        Votre espace est prêt. Son adresse d’accès est indisponible.
       </div>
 
       <button v-if="phase !== 'READY' || !readyUrl" class="btn btn-secondary" type="button" @click="$emit('refresh')">
-        Actualiser l’état
+        {{ phase === 'READY' ? 'Recevoir un nouveau lien' : 'Actualiser l’état' }}
       </button>
     </div>
   </section>
@@ -50,7 +49,7 @@ const phase = computed(() => String(props.status.phase || '').toUpperCase())
 const provisioning = computed(() => String(props.status.provisioningStatus || '').toUpperCase())
 
 const title = computed(() => {
-  if (phase.value === 'ACTIVATION_PENDING') return 'Paiement confirmé, activation en cours'
+  if (phase.value === 'ACTIVATION_PENDING') return 'Activation en cours'
   if (phase.value === 'READY') return 'Votre espace Toké est prêt'
   if (phase.value === 'RESTRICTED') return 'Votre accès nécessite une vérification'
   return 'Nous vérifions votre espace Toké'
@@ -58,8 +57,8 @@ const title = computed(() => {
 
 const description = computed(() => {
   if (phase.value === 'ACTIVATION_PENDING') {
-    if (provisioning.value === 'UNAVAILABLE') return 'Votre paiement a bien été pris en compte. Nous ne pouvons pas encore confirmer l’état de préparation de votre espace ; aucune nouvelle action de paiement n’est nécessaire.'
-    return 'Votre paiement a bien été pris en compte. Notre équipe prépare maintenant votre environnement Toké.'
+    if (provisioning.value === 'UNAVAILABLE') return 'L’état de préparation de votre espace reste à confirmer. Aucune nouvelle action de paiement n’est nécessaire.'
+    return 'Notre équipe prépare votre environnement Toké.'
   }
   if (phase.value === 'READY') return 'La préparation de votre environnement est terminée. Vous pouvez ouvrir votre espace Toké.'
   if (phase.value === 'RESTRICTED') return 'Votre licence a été prise en compte, mais l’accès à votre espace ne peut pas être ouvert pour le moment.'

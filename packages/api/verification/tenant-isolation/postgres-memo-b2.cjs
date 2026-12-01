@@ -82,10 +82,16 @@ async function main() {
       return c;
     }
     const admin = await client('postgres', 'b2_control');
-    const isolation = (await admin.query("SELECT current_setting('data_directory') AS directory, inet_server_addr() AS address")).rows[0];
+    const isolation = (
+      await admin.query(
+        "SELECT current_setting('data_directory') AS directory, inet_server_addr() AS address",
+      )
+    ).rows[0];
     assert.equal(fs.realpathSync(isolation.directory), fs.realpathSync(data));
     assert.equal(isolation.address, null);
-    console.log('PASS ISOLATION: new private data_directory, Unix socket only, owner nonce checked');
+    console.log(
+      'PASS ISOLATION: new private data_directory, Unix socket only, owner nonce checked',
+    );
     for (const s of ['a', 'b']) {
       await admin.query(
         `CREATE ROLE fixture_${s} LOGIN; CREATE ROLE migrate_${s} NOLOGIN; CREATE ROLE runtime_${s} LOGIN;`,
@@ -408,8 +414,11 @@ async function main() {
         ),
         'tools/credential-extractor.service.ts': credentials,
         'utils/axios.config.ts': {
-          createApiClient() { throw Error('Unexpected delegated transport in direct-session fixture'); },
+          createApiClient() {
+            throw Error('Unexpected delegated transport in direct-session fixture');
+          },
         },
+        'tenant/memos/media.ts': { memoAttachments: () => [] },
         'middle/tenant.middleware.ts': { tenantMiddleware },
         'master/database/db.initializer.ts': { TableInitializer: { isInitialized: () => false } },
         'tools/response.ts': { default: R },
@@ -450,6 +459,8 @@ async function main() {
           require(name) {
             if (name === 'sequelize') return runtime.sequelize;
             if (name === 'node:crypto' && rel === 'middle/memo-b2-reads.ts') return crypto;
+            if (name === 'node:stream/promises' && rel === 'middle/memo-b2-reads.ts')
+              return require('node:stream/promises');
             if (name === '@toke/shared')
               return {
                 HttpStatus: { UNAUTHORIZED: 401, INTERNAL_ERROR: 500, SERVER_UNAVAILABLE: 503 },
@@ -867,8 +878,17 @@ async function main() {
       );
     }
     await require('./postgres-memo-bff-reads.cjs')({
-      base, listen, localFetch, serviceHeaders, tokens, tenants, fixtures, cfg,
-      sessionEnv, makeSessionLoader, sourceEnvironment,
+      base,
+      listen,
+      localFetch,
+      serviceHeaders,
+      tokens,
+      tenants,
+      fixtures,
+      cfg,
+      sessionEnv,
+      makeSessionLoader,
+      sourceEnvironment,
     });
     await authority.logout(tokens[tenants[0] + 'direct']);
     assert.equal((await call('/memo/list')).status, 401);

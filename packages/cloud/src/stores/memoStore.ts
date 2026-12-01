@@ -2,12 +2,13 @@ import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { useUserStore } from '@/stores/userStore';
 
-import MemoService, { type MemoCapabilities } from '@/service/MemoService';
+import MemoService, { type MemoCapabilities, type MemoAttachment } from '@/service/MemoService';
 import { formatMemoMessage, formatMemoTitle } from '@/utils/memoLexicon';
 import MemoRealtimeService, { type MemoRealtimePayload } from '@/service/MemoRealtimeService';
 
 export interface MemoContent {
-  message: Array<{ type: string; content: string }>;
+  message: Array<{ type: 'text'; content: string } | { type: 'link'; content: string } |
+    { type: 'attachment'; content: MemoAttachment }>;
   type: 'initial' | 'response' | 'validation';
   created_at: string;
   user: string;
@@ -156,6 +157,8 @@ export const useMemoStore = defineStore(
         content.message.forEach((msg) => {
           if (msg.type === 'text' && msg.content) {
             textes.push(formatMemoMessage(msg.content));
+          } else if (msg.type === 'attachment') {
+            textes.push(msg.content.name);
           } else if (msg.type === 'link' && msg.content) {
             textes.push(
               msg.content.match(/\.(m4a|mp3|wav|ogg|webm)$/i)

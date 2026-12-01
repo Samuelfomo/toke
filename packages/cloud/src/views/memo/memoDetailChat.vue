@@ -1,16 +1,6 @@
 <template>
   <div class="flex flex-1 min-w-0 min-h-0 flex-col">
 
-    <!-- Input fichier caché -->
-    <input
-        type="file"
-        ref="fileInput"
-        @change="ajouterFichiers"
-        multiple
-        accept=".txt,.pdf,.jpg,.jpeg,.png,.mp3,.wav,.webm,.ogg"
-        class="hidden"
-    />
-
     <MemoChat
         :header-title="interlocuteurNom"
         :header-subtitle="getTypeLabel(memo?.type || '')"
@@ -25,24 +15,9 @@
         :input-disabled="isSubmitting"
         v-model:input-text="reponseContenu"
         input-placeholder="Écrire un message..."
-        :selected-files="fichiers"
-        :is-recording="isRecording"
-        :recording-time="recordingTime"
-        :has-recording="!!audioBlob"
-        :recorded-duration="recordedDuration"
-        :is-preview-playing="isPreviewPlaying"
-        :preview-current-time="previewCurrentTime"
-        :show-audio-download="false"
+        :has-external-files="fichiers.length > 0"
         @back="$emit('back')"
-        @toggle-panel="null"
         @send="envoyerReponse"
-        @trigger-file-input="fileInput?.click()"
-        @remove-file="supprimerFichier"
-        @toggle-recording="toggleRecording"
-        @remove-recording="deleteRecording"
-        @toggle-preview-play="togglePreviewPlay"
-        @view-image="(f: any) => f?.url && voirImage(f.url)"
-        @toggle-audio-play="handleToggleAudioPlay as any"
     >
       <template #memo-details>
         <p v-if="replyError" role="alert" class="mb-4 text-sm text-red-700">{{ replyError }}</p>
@@ -59,59 +34,30 @@
           </details>
         </section>
       </template>
-      <template #image-preview="{ fichier }">
-        <AuthenticatedMedia
-            v-if="fichier?.url"
-            :url="fichier.url"
-        />
-        <div
-            v-else
-            class="mt-2 flex h-24 items-center justify-center rounded-lg bg-gray-100 px-3 text-xs text-gray-500"
-        >
-          Aperçu disponible après envoi
-        </div>
+      <template #attachment="{ fichier }">
+        <AuthenticatedMedia v-if="fichier.memoAttachment" :guid="memoGuid" :attachment="fichier.memoAttachment" />
+      </template>
+      <template #attachment-picker>
+        <MemoAttachmentPicker v-model:files="fichiers" :disabled="isSubmitting" :progress="uploadProgress" />
       </template>
     </MemoChat>
-
-    <!-- Modal image -->
-    <div v-if="imageModalUrl" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="imageModalUrl = null">
-      <div class="relative max-w-4xl max-h-[90vh] bg-white rounded-xl overflow-hidden" @click.stop>
-        <button class="absolute top-3 right-3 z-10 w-8 h-8 bg-black/50 rounded-full flex items-center justify-center text-white hover:bg-black/70" @click="imageModalUrl = null">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-          </svg>
-        </button>
-        <AuthenticatedMedia :url="imageModalUrl" />
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { formatAutomaticMemoDetails, formatMemoMessage, formatMemoTitle } from '@/utils/memoLexicon';
-import { ref, computed, nextTick, onMounted, onUnmounted, reactive, watch } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import { useUserStore } from '@/stores/userStore';
 import { useMemoStore, type Memo } from '@/stores/memoStore';
-import MemoService, { type MessageContent } from '@/service/MemoService';
+import MemoService, { type MemoAttachment } from '@/service/MemoService';
 import MemoChat from './memoChat.vue';
 import AuthenticatedMedia from './AuthenticatedMedia.vue';
+import MemoAttachmentPicker from './MemoAttachmentPicker.vue';
 import { memoReadErrorMessage } from '@/utils/memoReadError';
-
-import {useRouter} from "vue-router";
-
-const router = useRouter();
-
-interface AttachedFile {
-  id: string;
-  nom: string;
-  type: 'text' | 'image' | 'pdf' | 'audio';
-  url: string;
-  dateAjout: Date;
-}
 
 interface ConversationMessage {
   contenu: string;
-  fichiers: AttachedFile[];
+  fichiers: MemoAttachment[];
   dateEnvoi: Date;
   isFromManager: boolean;
   senderName: string;
@@ -119,17 +65,6 @@ interface ConversationMessage {
   type: 'initial' | 'response' | 'validation';
 }
 
-interface ReponseEnvoyee {
-  contenu: string;
-  fichiers: File[];
-  audioBlob: Blob | null;
-  audioURL: string | null;
-  duration: string;
-  timestamp: string;
-  status: 'sending' | 'sent' | 'error'
-}
-
-// ── Props & Emits ──────────────────────────────
 const props = defineProps<{
   memoGuid: string;
   managerGuid: string;
@@ -148,39 +83,11 @@ const userInitials = computed(() => userStore.userInitials || '?');
 // ── State ──────────────────────────────────────
 const memo = ref<Memo | null>(null);
 const isLoading = ref(true);
-const imageModalUrl = ref<string | null>(null);
 const reponseContenu = ref('');
 const fichiers = ref<File[]>([]);
-const fileInput = ref<HTMLInputElement | null>(null);
 const isSubmitting = ref(false);
-const reponsesEnvoyees = ref<ReponseEnvoyee[]>([]);
-
-// Audio recording
-const isRecording = ref(false);
-const mediaRecorder = ref<MediaRecorder | null>(null);
-const audioChunks = ref<Blob[]>([]);
-const audioBlob = ref<Blob | null>(null);
-const audioURL = ref('');
-const recordingTime = ref('00:00');
-const recordingInterval = ref<number | null>(null);
-const recordingStartTime = ref(0);
-const recordedDuration = ref('00:00');
-
-// Audio preview
-const isPreviewPlaying = ref(false);
-const previewCurrentTime = ref('0:00');
-const previewAudio = ref<HTMLAudioElement | null>(null);
-
-// Audio playback
-const currentPlayingIndex = ref<string | null>(null);
-const isPlaying = ref(false);
-const audioElements = ref<Map<string, HTMLAudioElement>>(new Map());
-const currentPlayingReponseId = ref<string | null>(null);
-const isPlayingReponse = ref(false);
-const reponseAudioElements = ref<Map<string, HTMLAudioElement>>(new Map());
-const audioDurations = reactive<Record<string, number>>({});
-const audioUpdateTrigger = ref(0);
-const isUploadingFiles = ref(false);
+const uploadProgress = ref<number | null>(null);
+let upload: AbortController | undefined;
 
 // ── Computed ───────────────────────────────────
 const memoCreeParlEmploye = computed(() => {
@@ -207,6 +114,7 @@ const memoHeaderInfo = computed((): string => {
 const peutEnvoyerReponse = computed(() => memo.value?.capabilities?.comment === true);
 const replyError = ref('');
 let lastReply: { payload: string; id: string } | undefined;
+watch(fichiers, () => { lastReply = undefined; }, { flush: 'sync' });
 
 const statusBadge = computed(() => {
   if (!memo.value) return undefined;
@@ -229,21 +137,7 @@ const conversationMessages = computed((): ConversationMessage[] => {
         (content.message ?? []).filter(m => m.type === 'text').map(m => formatMemoMessage(m.content)).join('\n\n')
     );
 
-    const files: AttachedFile[] = [];
-    (content.message ?? []).forEach((msg, msgIdx) => {
-      if (msg.type === 'link') {
-        const fileType = detectFileType(msg.content);
-        if (fileType === 'audio' || fileType === 'image' || fileType === 'pdf') {
-          files.push({
-            id: `${content.created_at}-${msgIdx}`,
-            nom: extractFileName(msg.content),
-            type: fileType,
-            url: msg.content,
-            dateAjout: new Date(content.created_at)
-          });
-        }
-      }
-    });
+    const files = (content.message ?? []).flatMap(message => message.type === 'attachment' ? [message.content] : []);
 
     if (!textMessages && !files.length) return;
     messages.push({
@@ -264,10 +158,7 @@ const chatMessages = computed(() => {
   const result: any[] = [];
 
   conversationMessages.value.forEach((msg, index) => {
-    const attachments = msg.fichiers.map(f => ({
-      id: f.id, nom: f.nom, name: f.nom, type: f.type, url: f.url,
-      duration: getFormattedDuration(f.id)
-    }));
+    const attachments = msg.fichiers.map(attachment => ({ id: attachment.id, memoAttachment: attachment }));
     const metadata: any[] = [];
     if (index === 0 && memo.value?.dateIncident) {
       metadata.push({ iconPath: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z', label: `Incident: ${formatDateShort(memo.value.dateIncident)}` });
@@ -282,23 +173,6 @@ const chatMessages = computed(() => {
       title: index === 0 ? memo.value?.titre : undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
       metadata: metadata.length > 0 ? metadata : undefined,
-    });
-  });
-
-  reponsesEnvoyees.value.forEach((reponse, index) => {
-    const attachments: any[] = reponse.fichiers.map(f => ({
-      nom: f.name, name: f.name,
-      type: f.type.startsWith('image/') ? 'image' : f.type.startsWith('audio/') ? 'audio' : 'text'
-    }));
-    if (reponse.audioURL) {
-      attachments.push({ id: `reponse-audio-${index}`, nom: 'Note vocale', name: 'Note vocale', type: 'audio', url: reponse.audioURL, duration: reponse.duration });
-    }
-    result.push({
-      id: `local-${index}`, type: 'sent',
-      senderName: 'Vous (Manager)', senderInitials: userInitials.value,
-      timestamp: reponse.timestamp, content: reponse.contenu || undefined,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      status: reponse.status
     });
   });
 
@@ -347,28 +221,10 @@ const chargerMemo = async (background = false) => {
   }
 };
 
-const supprimerFichier = (index: number) => { fichiers.value.splice(index, 1); };
-
-const ajouterFichiers = (event: Event) => {
-  const target = event.target as HTMLInputElement;
-  if (target.files) {
-    const total = fichiers.value.length + target.files.length + (audioBlob.value ? 1 : 0);
-    if (total > 8) { alert('Maximum 8 fichiers autorisés'); return; }
-    fichiers.value.push(...Array.from(target.files));
-  }
-  if (target) target.value = '';
-};
-
-const collectAllFiles = (): File[] => {
-  const all: File[] = [...fichiers.value];
-  if (audioBlob.value) all.push(new File([audioBlob.value], `audio-${Date.now()}.webm`, { type: audioBlob.value.type }));
-  return all;
-};
-
 const envoyerReponse = async () => {
   const selected = memo.value;
   const text = reponseContenu.value.trim();
-  if (!peutEnvoyerReponse.value || isSubmitting.value || !selected || !text) return;
+  if (!peutEnvoyerReponse.value || isSubmitting.value || !selected || (!text && !fichiers.value.length)) return;
   const key = operationKey();
   const command = { action: 'REPLY' as const, guid: selected.guid, version: selected.version ?? null, text };
   const payload = JSON.stringify(command);
@@ -376,9 +232,15 @@ const envoyerReponse = async () => {
   isSubmitting.value = true;
   replyError.value = '';
   try {
-    await MemoService.command(command, lastReply.id);
+    upload = new AbortController();
+    uploadProgress.value = fichiers.value.length ? 0 : null;
+    await MemoService.command(command, lastReply.id, {
+      files: fichiers.value, signal: upload.signal,
+      progress: percent => { if (current(key)) uploadProgress.value = percent; },
+    });
     if (!current(key)) return;
     reponseContenu.value = '';
+    fichiers.value = [];
     const refreshed = await memoStore.refreshMemo(props.managerGuid, selected.guid, true);
     if (current(key)) {
       memo.value = refreshed;
@@ -387,116 +249,13 @@ const envoyerReponse = async () => {
   } catch (error) {
     if (current(key)) replyError.value = memoReadErrorMessage(error, 'Impossible d’envoyer la réponse.');
   } finally {
-    if (current(key)) isSubmitting.value = false;
+    if (current(key)) { isSubmitting.value = false; uploadProgress.value = null; }
   }
 };
 
-const voirImage = (url: string) => { imageModalUrl.value = url; };
-
-// ── Audio recording ────────────────────────────
-const toggleRecording = async () => {
-  if (isRecording.value) stopRecording();
-  else await startRecording();
-};
-
-const startRecording = async () => {
-  const key = operationKey();
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!current(key)) { stream.getTracks().forEach(t => t.stop()); return; }
-    mediaRecorder.value = new MediaRecorder(stream);
-    audioChunks.value = [];
-    mediaRecorder.value.ondataavailable = (e) => { if (current(key)) audioChunks.value.push(e.data); };
-    mediaRecorder.value.onstop = () => {
-      stream.getTracks().forEach(t => t.stop());
-      if (!current(key)) return;
-      audioBlob.value = new Blob(audioChunks.value, { type: 'audio/webm' });
-      audioURL.value = URL.createObjectURL(audioBlob.value);
-      stream.getTracks().forEach(t => t.stop());
-    };
-    mediaRecorder.value.start();
-    isRecording.value = true;
-    recordingStartTime.value = Date.now();
-    recordingInterval.value = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - recordingStartTime.value) / 1000);
-      recordingTime.value = `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`;
-    }, 1000);
-  } catch { alert("Impossible d'accéder au microphone"); }
-};
-
-const stopRecording = () => {
-  if (mediaRecorder.value && isRecording.value) {
-    mediaRecorder.value.stop();
-    isRecording.value = false;
-    if (recordingInterval.value) { clearInterval(recordingInterval.value); recordingInterval.value = null; }
-    recordedDuration.value = recordingTime.value;
-    recordingTime.value = '00:00';
-  }
-};
-
-const deleteRecording = () => {
-  if (audioURL.value) { URL.revokeObjectURL(audioURL.value); audioURL.value = ''; }
-  audioBlob.value = null;
-  recordedDuration.value = '00:00';
-  isPreviewPlaying.value = false;
-  if (previewAudio.value) { previewAudio.value.pause(); previewAudio.value = null; }
-};
-
-const togglePreviewPlay = () => {
-  if (!audioURL.value) return;
-  if (!previewAudio.value) previewAudio.value = new Audio(audioURL.value);
-  if (isPreviewPlaying.value) {
-    previewAudio.value.pause();
-    isPreviewPlaying.value = false;
-  } else {
-    previewAudio.value.play();
-    isPreviewPlaying.value = true;
-    previewAudio.value.ontimeupdate = () => {
-      const s = Math.floor(previewAudio.value!.currentTime);
-      previewCurrentTime.value = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    };
-    previewAudio.value.onended = () => { isPreviewPlaying.value = false; previewCurrentTime.value = '0:00'; };
-  }
-};
-
-const handleToggleAudioPlay = ({ messageId, url }: { messageId: string; url: string }) => {
-  if (currentPlayingIndex.value === messageId && isPlaying.value) {
-    audioElements.value.get(messageId)?.pause();
-    isPlaying.value = false;
-    return;
-  }
-  audioElements.value.forEach(a => a.pause());
-  isPlaying.value = false;
-  if (!audioElements.value.has(messageId)) {
-    const audio = new Audio(url);
-    audio.onloadedmetadata = () => {
-      audioDurations[messageId] = audio.duration;
-      audioUpdateTrigger.value++;
-    };
-    audio.onended = () => { isPlaying.value = false; currentPlayingIndex.value = null; };
-    audioElements.value.set(messageId, audio);
-  }
-  audioElements.value.get(messageId)!.play();
-  isPlaying.value = true;
-  currentPlayingIndex.value = messageId;
-};
-
-// ── Helpers ────────────────────────────────────
 const getInitials = (nom: string) => {
   const p = nom.split(' ');
   return p.length >= 2 ? (p[0][0] + p[1][0]).toUpperCase() : nom.substring(0, 2).toUpperCase();
-};
-
-const detectFileType = (url: string): 'image' | 'audio' | 'pdf' | 'text' => {
-  if (url.match(/\.(m4a|mp3|wav|ogg|webm|aac)(\?.*)?$/i)) return 'audio';
-  if (url.match(/\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i)) return 'image';
-  if (url.match(/\.pdf(\?.*)?$/i)) return 'pdf';
-  return 'text';
-};
-
-const extractFileName = (url: string) => {
-  try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || 'Fichier'); }
-  catch { return 'Fichier'; }
 };
 
 const formatMinutes = (n: number) => n < 60 ? `${n} min` : `${Math.floor(n / 60)}h${String(n % 60).padStart(2, '0')}`;
@@ -518,13 +277,6 @@ const getStatutLabel = (statut: string) => {
 };
 
 const getStatutIcon = (statut: string) => ({ pending: '⏳', submitted: '📤', approved: '✅', rejected: '❌', revoked: '🚫', draft: '📝' }[statut] ?? '📋');
-
-const getFormattedDuration = (fileId: string) => {
-  const _ = audioUpdateTrigger.value;
-  const d = audioDurations[fileId];
-  if (!d || isNaN(d) || d === Infinity) return '--:--';
-  return `${Math.floor(d / 60)}:${String(Math.floor(d % 60)).padStart(2, '0')}`;
-};
 
 const formatDate = (date: Date) => {
   const d = new Date(date);
@@ -560,7 +312,6 @@ watch(() => memoStore.realtimeRevision, (next, previous) => {
 watch(() => props.memoGuid, () => {
   memo.value = null;
   readAttempt = undefined;
-  reponsesEnvoyees.value = [];
   reponseContenu.value = '';
   fichiers.value = [];
   chargerMemo();
@@ -570,16 +321,6 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', enregistrerLecture);
   disposed = true;
   memo.value = null;
-  reponsesEnvoyees.value.forEach(r => { if (r.audioURL) URL.revokeObjectURL(r.audioURL); });
-  reponsesEnvoyees.value = [];
-  fichiers.value = [];
-  reponseContenu.value = '';
-  if (recordingInterval.value) clearInterval(recordingInterval.value);
-  mediaRecorder.value?.stream.getTracks().forEach(t => t.stop());
-  audioChunks.value = [];
-  audioBlob.value = null;
-  audioElements.value.forEach(a => a.pause());
-  reponseAudioElements.value.forEach(a => a.pause());
-  if (audioURL.value) URL.revokeObjectURL(audioURL.value);
+  upload?.abort();
 });
 </script>

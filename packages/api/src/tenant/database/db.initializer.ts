@@ -1,4 +1,4 @@
-import { Model, ModelStatic, Sequelize } from 'sequelize';
+import { Model, ModelStatic, Sequelize, type Transaction } from 'sequelize';
 
 import { RolesDbStructure } from './data/roles.db.js';
 import { UsersDbStructure } from './data/users.db.js';
@@ -54,7 +54,7 @@ export class TableInitializer {
 
   static async initialize(
     sequelize: Sequelize,
-    options: { mode?: 'existing' | 'bootstrap' } = {},
+    options: { mode?: 'existing' | 'bootstrap' | 'provision' } = {},
   ): Promise<void> {
     TenantManager.assertConnection(sequelize);
     const tenant = TenantManager.getCurrentTenant();
@@ -72,16 +72,20 @@ export class TableInitializer {
         const instance: TenantInstance = { sequelize, models: new Map(), initialized: false };
         this.defineAllModelsForInstance(instance);
         const qi = sequelize.getQueryInterface();
-        if (options.mode === 'bootstrap') {
+        let bootstrapped = false;
+        if (options.mode === 'bootstrap' || options.mode === 'provision') {
           // Only called by the Master provisioning path after a newly-created DB.
           // PostGIS may already own tables (e.g. spatial_ref_sys). These are not
           // tenant business tables and must not make a newly-created DB nonempty.
           const [rows] = await sequelize.query(
             "SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')",
           );
-          if ((rows as any[]).length) throw new TenantContextError('TENANT_BOOTSTRAP_NOT_EMPTY');
-          await this.syncAllModelsForInstance(instance);
-        } else {
+          if (!(rows as unknown[]).length) {
+            await sequelize.transaction(transaction => this.syncAllModelsForInstance(instance, transaction));
+            bootstrapped = true;
+          } else if (options.mode === 'bootstrap') throw new TenantContextError('TENANT_BOOTSTRAP_NOT_EMPTY');
+        }
+        if (!bootstrapped) {
           for (const model of instance.models.values()) {
             const table = model.getTableName();
             if (!(await qi.tableExists(table))) {
@@ -124,7 +128,7 @@ export class TableInitializer {
         // A partially historical schema must not disable unrelated, compatible
         // modules. Each missing/incompatible model is refused at access/query.
         // A completely empty/wrong existing schema is never declared usable.
-        if (options.mode !== 'bootstrap') {
+        if (!bootstrapped) {
           let available = 0;
           for (const model of instance.models.values()) {
             try {
@@ -680,11 +684,11 @@ export class TableInitializer {
   /**
    * Synchronise tous les modèles avec la base de données pour une instance spécifique
    */
-  private static async syncAllModelsForInstance(instance: TenantInstance): Promise<void> {
+  private static async syncAllModelsForInstance(instance: TenantInstance, transaction: Transaction): Promise<void> {
     console.log('🔄 Synchronisation avec la base de données...');
 
     // Bootstrap only; never repair or drop an existing business schema.
-    const syncOptions = { force: false, alter: false, hooks: false };
+    const syncOptions = { force: false, alter: false, hooks: false, transaction };
 
     console.log(`🆘 Current Mode: ${process.env.NODE_ENV || 'development'}`);
 

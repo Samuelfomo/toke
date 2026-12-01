@@ -100,6 +100,7 @@
                 <!-- Fichiers attachés -->
                 <div v-if="message.attachments && message.attachments.length > 0" class="attachments-preview">
                   <div v-for="(fichier, idx) in message.attachments" :key="idx" class="attachment-item">
+                    <slot name="attachment" :fichier="fichier">
                     <span class="attachment-icon">{{ getFileIcon(fichier) }}</span>
                     <span class="attachment-name">{{ getFileName(fichier) }}</span>
 
@@ -151,6 +152,7 @@
                         </svg>
                       </button>
                     </div>
+                    </slot>
                   </div>
                 </div>
 
@@ -180,6 +182,7 @@
 
     <!-- Zone de saisie -->
     <div v-if="showInput" class="input-area-wrapper">
+      <slot name="attachment-picker"></slot>
       <!-- Zone des fichiers sélectionnés -->
       <div v-if="selectedFiles.length > 0" class="fichiers-selectionnes">
         <div v-for="(fichier, index) in selectedFiles" :key="index" class="fichier-item">
@@ -317,6 +320,7 @@ interface Attachment {
   type?: string;
   url?: string;
   duration?: string;
+  memoAttachment?: import('@/service/MemoService').MemoAttachment;
 }
 
 interface Metadata {
@@ -353,6 +357,7 @@ const props = withDefaults(defineProps<{
   // Input
   showInput?: boolean;
   allowAttachments?: boolean;
+  hasExternalFiles?: boolean;
   inputText?: string;
   inputPlaceholder?: string;
   inputDisabled?: boolean;
@@ -409,7 +414,7 @@ const audioCurrentTime = ref('0:00');
 
 // Computed
 const canSend = computed(() => {
-  return props.inputText?.trim() || props.selectedFiles.length > 0 || props.hasRecording;
+  return props.inputText?.trim() || props.selectedFiles.length > 0 || props.hasExternalFiles || props.hasRecording;
 });
 
 // Methods

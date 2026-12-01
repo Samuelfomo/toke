@@ -34,8 +34,10 @@
         <label class="grid gap-1 text-sm font-medium">
           Message
           <textarea v-model="formulaire.contenu" class="rounded-md border border-gray-300 p-2"
-                    required maxlength="3000" rows="6" :disabled="isSubmitting"></textarea>
+                    maxlength="3000" rows="6" :disabled="isSubmitting"></textarea>
         </label>
+        <MemoAttachmentPicker v-model:files="fichiers" :retained="retained" :disabled="isSubmitting"
+                              :progress="progress" @remove-retained="id => retained = retained.filter(item => item.id !== id)" />
         <p v-if="erreur" role="alert" class="text-sm text-red-700">{{ erreur }}
           <button v-if="erreurDestinataires" type="button" class="underline" @click="chargerEmployes">Réessayer</button>
         </p>
@@ -49,11 +51,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
-import MemoService, { type MemoCommand, type MemoRecipient } from '@/service/MemoService';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import MemoService, { type MemoAttachment, type MemoCommand, type MemoRecipient } from '@/service/MemoService';
 import { useMemoStore, type Memo } from '@/stores/memoStore';
 import { memoReadErrorMessage } from '@/utils/memoReadError';
 import MemoChat from './memoChat.vue';
+import MemoAttachmentPicker from './MemoAttachmentPicker.vue';
 
 const props = defineProps<{ preselectedEmployeeGuid?: string; draft?: Memo }>();
 const emit = defineEmits<{ created: [memoGuid: string]; cancel: [] }>();
@@ -61,7 +64,8 @@ const memoStore = useMemoStore();
 const session = memoStore.sessionKey;
 let disposed = false;
 const current = () => !disposed && session === memoStore.sessionKey;
-onUnmounted(() => { disposed = true; });
+let upload: AbortController | undefined;
+onUnmounted(() => { disposed = true; upload?.abort(); });
 
 const memoTitles = {
   delay_justification: 'Justification de retard',
@@ -80,7 +84,12 @@ const chargement = ref(false);
 const isSubmitting = ref(false);
 const erreur = ref('');
 const erreurDestinataires = ref(false);
-const peutEnregistrer = computed(() => Boolean(formulaire.value.titre.trim() && formulaire.value.contenu.trim() &&
+const fichiers = ref<File[]>([]);
+const retained = ref<MemoAttachment[]>(props.draft?.memoContent?.[0]?.message
+  ?.flatMap(message => message.type === 'attachment' ? [message.content] : []) ?? []);
+const progress = ref<number | null>(null);
+const peutEnregistrer = computed(() => Boolean(formulaire.value.titre.trim() &&
+  (formulaire.value.contenu.trim() || fichiers.value.length || retained.value.length) &&
   (props.draft || (formulaire.value.type && formulaire.value.destinataireId))));
 const definirTitre = () => {
   const type = formulaire.value.type as keyof typeof memoTitles;
@@ -108,23 +117,29 @@ async function chargerEmployes() {
 onMounted(() => { if (!props.draft) void chargerEmployes(); });
 
 let lastAttempt: { payload: string; id: string } | undefined;
+watch(fichiers, () => { lastAttempt = undefined; }, { flush: 'sync' });
 async function enregistrer() {
   if (!peutEnregistrer.value || isSubmitting.value || !current()) return;
   const { titre: title, contenu: text, type, destinataireId: targetGuid } = formulaire.value;
   const command: MemoCommand = props.draft
-    ? { action: 'EDIT', guid: props.draft.guid, version: props.draft.version ?? null, title, text }
+    ? { action: 'EDIT', guid: props.draft.guid, version: props.draft.version ?? null, title, text, retain: retained.value.map(item => item.id) }
     : { action: 'CREATE', targetGuid, type, title, text };
   const payload = JSON.stringify(command);
   if (lastAttempt?.payload !== payload) lastAttempt = { payload, id: crypto.randomUUID() };
   isSubmitting.value = true;
   erreur.value = '';
   try {
-    const result = await MemoService.command(command, lastAttempt.id);
+    upload = new AbortController();
+    progress.value = fichiers.value.length ? 0 : null;
+    const result = await MemoService.command(command, lastAttempt.id, {
+      files: fichiers.value, signal: upload.signal,
+      progress: percent => { if (current()) progress.value = percent; },
+    });
     if (current()) emit('created', result.guid);
   } catch (error) {
     if (current()) erreur.value = memoReadErrorMessage(error, 'Impossible d’enregistrer le brouillon.');
   } finally {
-    if (current()) isSubmitting.value = false;
+    if (current()) { isSubmitting.value = false; progress.value = null; }
   }
 }
 </script>

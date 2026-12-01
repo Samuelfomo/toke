@@ -25,8 +25,7 @@ import GlobalLicense from '../class/GlobalLicense.js';
 import TenantConfig from '../../utils/generate.tenant.config.js';
 import ManageTenantDatabase from '../../utils/generate.database.js';
 import TenantCacheService from '../../tools/tenant-cache.service.js';
-import TenantManager from '../../tenant/database/db.tenant-manager.js';
-import { TableInitializer } from '../../tenant/database/db.initializer.js';
+import { TenantMigrationError } from '../../utils/tenant-migrations.js';
 import Country from '../class/Country.js';
 import OTPCacheService from '../../tools/otp-cache.service.js';
 import WapService from '../../tools/send.otp.service.js';
@@ -798,10 +797,17 @@ router.patch('/:guid/subdomain', Ensure.patch(), async (req: Request, res: Respo
 
       console.log(`✅ Configuration DB vérifiée pour tenant GUID: ${validGuid}`);
 
-      // ========== ÉTAPE 5: Mise en cache de la configuration du tenant ==========
+      const host = process.env.DB_HOST || 'localhost';
+      const port = Number(process.env.DB_PORT || '5432');
+      await ManageTenantDatabase.initializeDatabase(
+        subdomain, port, host, tenantObj.getDatabaseName()!,
+        tenantObj.getDatabaseUsername()!, tenantObj.getDatabasePassword()!,
+      );
+
+      // Publication only after base initialization and all schema migrations succeed.
       await TenantCacheService.setTenantConfig(tenantObj.getSubdomain()!, {
-        host: process.env.DB_HOST || tenantObj.getSubdomain()!,
-        port: parseInt(process.env.DB_PORT ? process.env.DB_PORT : '5432'),
+        host,
+        port,
         username: tenantObj.getDatabaseUsername()!,
         password: tenantObj.getDatabasePassword()!,
         database: tenantObj.getDatabaseName()!,
@@ -815,29 +821,6 @@ router.patch('/:guid/subdomain', Ensure.patch(), async (req: Request, res: Respo
         global_license: validGlobalLicense.getGuid()!.toString(),
       });
 
-      // ========== ÉTAPE 6: Récupérer la configuration du tenant depuis le cache ==========
-      const tenantConfig = await TenantCacheService.getTenantConfig(subdomain);
-      if (!tenantConfig) {
-        return R.handleError(res, HttpStatus.NOT_FOUND, {
-          code: 'tenant_not_found',
-          message: `Tenant parameter system not found`,
-        });
-      }
-
-      // ========== ÉTAPE 7: Initialiser la connexion et les tables ==========
-      await TenantManager.runTenantOperation(subdomain, async () => {
-
-        const connection = await TenantManager.getConnectionForTenant(subdomain, {
-          host: tenantConfig.host,
-          port: tenantConfig.port,
-          username: tenantConfig.username,
-          password: tenantConfig.password,
-          database: tenantConfig.database,
-      });
-
-      await TableInitializer.initialize(connection, { mode: createDb.created ? 'bootstrap' : 'existing' });
-      });
-
       console.log(`✅ Sous-domaine "${subdomain}" défini pour tenant GUID: ${validGuid}`);
 
       return R.handleSuccess(res, {
@@ -848,6 +831,11 @@ router.patch('/:guid/subdomain', Ensure.patch(), async (req: Request, res: Respo
   } catch (error: any) {
     console.error('⚠️ Erreur configuration tenant:', error);
 
+    if (error instanceof TenantMigrationError)
+      return R.handleError(res, HttpStatus.INTERNAL_ERROR, {
+        code: 'tenant_migration_failed',
+        message: error.message,
+      });
     if (error.issues) {
       return R.handleError(res, HttpStatus.BAD_REQUEST, {
         code: TENANT_CODES.INVALID_GUID,

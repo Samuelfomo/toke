@@ -24,6 +24,7 @@ import { ServerAuth } from '../middle/server-auth.js';
 
 import Db from './database/db.config.js';
 import { TableInitializer } from './database/db.initializer.js';
+import { syncPublishedTenantSchemas } from './database/sync-tenant-schemas.js';
 import CountryRoute from './routes/country.route.js';
 import CurrencyRoute from './routes/currency.route.js';
 import ExchangeRateRoute from './routes/exchange.rate.route.js';
@@ -386,6 +387,7 @@ export default class App {
       //
       // // 2. Initialiser toutes les tables (statique)
       await TableInitializer.initialize(sequelize);
+      await syncPublishedTenantSchemas();
 
       console.log('✅ Base de données initialisée');
     } catch (error) {

@@ -3,6 +3,8 @@ import TenantManager from '../database/db.tenant-manager.js';
 import { MemoReadError, memoWritesAvailable, type MemoReadPrincipal } from './reads.service.js';
 import { loadMemoOrganization, type MemoOrganization } from './responsibility.policy.js';
 
+import { collectMemoOrphans, maxFiles, memoAttachments, prepareMemoFiles, storeMemoFiles } from './media.js';
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const guid = /^(?:[0-9]{1,255}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 const actions = ['CREATE', 'EDIT', 'SUBMIT', 'REPLY', 'APPROVE', 'REJECT', 'REVOKE'];
@@ -17,12 +19,12 @@ function recipient(org: MemoOrganization, actor: number, target: number) {
 }
 
 export class MemoWritesService {
-  static async run(principal: MemoReadPrincipal, route: 'recipients' | 'commands', body: unknown) {
+  static async run(principal: MemoReadPrincipal, route: 'recipients' | 'commands', body: unknown, files: Express.Multer.File[] = []) {
     const db = TenantManager.getConnectionSync();
     if (principal.subdomain !== TenantManager.getCurrentTenant())
       throw new MemoReadError(403, 'tenant_session_mismatch');
     try {
-      return await db.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.SERIALIZABLE }, async (transaction) => {
+      const result = await db.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.SERIALIZABLE }, async (transaction) => {
         if (!await memoWritesAvailable(db, transaction))
           throw new MemoReadError(503, 'memo_writes_unavailable');
         const org = await loadMemoOrganization(db, transaction, principal.tenantGuid);
@@ -53,7 +55,18 @@ export class MemoWritesService {
           (typeof version !== 'string' || !/^[1-9][0-9]{0,17}$/.test(version))) throw invalid();
         const payload: Record<string, unknown> = {};
         let responsible: number | null = null;
-        if (['CREATE', 'EDIT', 'REPLY'].includes(action)) payload.text = text('text', 3000);
+        const messageAction = ['CREATE', 'EDIT', 'REPLY'].includes(action);
+        const retain = command.retain;
+        if ((files.length && !messageAction) || (retain !== undefined && (action !== 'EDIT' ||
+            !Array.isArray(retain) || retain.length > maxFiles ||
+            !retain.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id))))) throw invalid();
+        if (messageAction) {
+          const value = command.text ?? '';
+          if (typeof value !== 'string' || value.length > 3000) throw invalid();
+          payload.text = value.trim();
+        }
+        const prepared = prepareMemoFiles(commandId, files);
+        const attachments = prepared.map(file => file.entry as ReturnType<typeof memoAttachments>[number]['stored']);
         if (['CREATE', 'EDIT'].includes(action)) payload.title = text('title', 200);
         if (action === 'CREATE') {
           const targetGuid = text('targetGuid', 255);
@@ -66,8 +79,8 @@ export class MemoWritesService {
           payload.type = type;
         } else {
           const [memo] = await db.query<{ target_user: number; author_user: number; responsible_user_id: number | null;
-            responsibility_state: string | null }>(
-            `SELECT m.target_user,m.author_user,w.responsible_user_id,w.responsibility_state
+            responsibility_state: string | null; memo_content: unknown }>(
+            `SELECT m.target_user,m.author_user,w.responsible_user_id,w.responsibility_state,m.memo_content
              FROM public.tk_memos m LEFT JOIN public.tk_memo_workflows w ON w.memo_id=m.id WHERE m.guid=$guid`,
             { bind: { guid: memoGuid }, transaction, type: QueryTypes.SELECT },
           );
@@ -75,10 +88,26 @@ export class MemoWritesService {
             (memo.responsibility_state === 'ASSIGNED' && memo.responsible_user_id !== null &&
               org.readableResponsibilities(actor.id).includes(memo.responsible_user_id))))
             throw new MemoReadError(404, 'memo_not_found');
+          if (action === 'EDIT' && (retain === undefined || Array.isArray(retain))) {
+            const first = Array.isArray(memo.memo_content) ? memo.memo_content[0]?.message : undefined;
+            const existing = (Array.isArray(first) ? first : [first])
+              .flatMap(item => memoAttachments(item, principal.subdomain));
+            if (Array.isArray(retain) && retain.some(id => !existing.some(item => item.id === id))) throw invalid();
+            attachments.unshift(...existing.filter(item => retain === undefined || retain.includes(item.id)).map(item => item.stored));
+          }
           if (action === 'SUBMIT') {
             responsible = recipient(org, actor.id, memo.target_user);
             if (responsible === null) throw new MemoReadError(403, 'memo_recipient_forbidden');
           }
+        }
+        if (attachments.length > maxFiles || (messageAction && !payload.text && !attachments.length)) throw invalid();
+        if (attachments.length) {
+          const [media] = await db.query<{ enabled: boolean }>(
+            "SELECT to_regprocedure('public.toke_b1_memo_media_version()') IS NOT NULL AS enabled",
+            { type: QueryTypes.SELECT, transaction },
+          );
+          if (!media?.enabled) throw new MemoReadError(503, 'memo_media_unavailable');
+          payload.attachments = attachments;
         }
         if (principal.kind === 'manager' && principal.exp <= Math.floor(Date.now() / 1000))
           throw new MemoReadError(401, 'invalid_user_session');
@@ -90,8 +119,14 @@ export class MemoWritesService {
               version: action === 'CREATE' ? null : version, payload: JSON.stringify(payload), responsible },
             transaction, type: QueryTypes.SELECT,
           });
+        // The SQL command has already checked the ACL and holds its advisory lock.
+        // Persist before commit, so a visible message never points at an unfinished upload.
+        await storeMemoFiles(principal.tenantGuid, prepared);
         return row.result;
       });
+      if (files.length) await db.transaction(tx => collectMemoOrphans(principal.tenantGuid, db, tx))
+        .catch(() => { console.warn('[memo] orphan collection unavailable'); });
+      return result;
     } catch (error) {
       if (error instanceof MemoReadError) throw error;
       const pg = (error as { parent?: { code?: string; message?: string } }).parent;

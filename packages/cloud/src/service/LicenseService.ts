@@ -31,8 +31,8 @@ export interface TenantLicenseStatusItem {
   license_type?: string | null
   license_status: LicenseStatus
   billing_mode?: BillingMode | null
-  current_period_start?: string | null
-  current_period_end?: string | null
+  period_start?: string | null
+  period_end?: string | null
   next_renewal_date?: string | null
   minimum_seats?: number | null
   paid_seats?: number | null
@@ -58,8 +58,8 @@ export interface EmployeeGlobalLicenseSummary {
   license_type?: string | null
   billing_cycle_months?: number | null
   minimum_seats?: number | null
-  current_period_start?: string | null
-  current_period_end?: string | null
+  period_start?: string | null
+  period_end?: string | null
   next_renewal_date?: string | null
   total_seats_purchased?: number | null
   license_status?: LicenseStatus | null
@@ -118,6 +118,9 @@ export interface RenewalPreviewData {
   warning?: string | null
   maximum_seats?: number | null
   payment_due_date?: string | null
+  grace_days?: number | null
+  reference_period_start?: string | null
+  reference_period_end?: string | null
   billed_seats?: number | null
   employee_status_counts?: {
     BILLABLE?: number

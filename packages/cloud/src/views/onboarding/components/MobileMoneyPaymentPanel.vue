@@ -19,7 +19,7 @@
       </div>
     </div>
 
-    <div v-if="store.loadingPaymentAttempts" class="info-state">Vérification de vos tentatives de paiement…</div>
+    <div v-if="store.loadingPaymentAttempts && !currentAttempt" class="info-state">Vérification de vos tentatives de paiement…</div>
 
     <template v-else-if="currentAttempt">
       <div class="attempt-state" :class="attemptTone">
@@ -35,12 +35,24 @@
         <button class="btn btn-secondary" type="button" @click="prepareNewAttempt">Essayer à nouveau</button>
       </div>
 
-      <div v-else-if="needsManualRefresh" class="refresh-zone">
-        <button class="btn btn-secondary" type="button" :disabled="store.refreshingPaymentAttempt" @click="refreshNow">
-          {{ store.refreshingPaymentAttempt ? 'Vérification…' : 'Vérifier maintenant' }}
+      <div v-else-if="needsManualRefresh && attemptsVerified" class="refresh-zone">
+        <button class="btn btn-secondary" type="button" :disabled="checking || store.loadingStatus" @click="refreshNow">
+          {{ checking ? 'Vérification…' : 'Vérifier maintenant' }}
         </button>
       </div>
     </template>
+
+    <div v-if="!attemptsVerified && !store.loadingPaymentAttempts && !store.initiatingPayment" class="info-state">
+      L’état des tentatives reste à vérifier avant de poursuivre.
+      <button class="btn btn-secondary" type="button" :disabled="!isOnline || checking || store.loadingStatus" @click="checkAttempts()">
+        Vérifier les tentatives
+      </button>
+    </div>
+
+    <form v-if="canReplay" class="payment-form" @submit.prevent="openPaymentConfirmation">
+      <p>Une demande reste à vérifier pour le numéro {{ normalizedPhoneDisplay }}.</p>
+      <button class="btn btn-primary btn-large" type="submit" :disabled="!canInitiate">Vérifier et réessayer</button>
+    </form>
 
     <div v-if="!isOnline" class="message message--warning">Connexion interrompue. Votre paiement n’est pas relancé. Le
       suivi reprendra automatiquement dès que la connexion sera disponible.
@@ -73,7 +85,7 @@
       </div>
 
       <button class="btn btn-primary btn-large" type="submit" :disabled="!canInitiate || store.initiatingPayment">
-        {{ store.initiatingPayment ? 'Envoi de la demande…' : actionKey ? 'Vérifier et réessayer' : 'Continuer' }}
+        {{ store.initiatingPayment ? 'Envoi de la demande…' : 'Continuer' }}
       </button>
       <p class="security-note">Après l’envoi, validez la demande directement sur votre téléphone. Ne fermez pas la page
         tant que l’état du paiement n’est pas clarifié.</p>
@@ -97,36 +109,47 @@
 
 <script setup lang="ts">
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {useTenantOnboardingStore} from '@/stores/tenantOnboardingStore'
-import type {OnboardingPaymentAttemptView, OnboardingPaymentView} from '@/service/TenantOnboardingService'
+import {isFailedPaymentAttempt, useTenantOnboardingStore} from '@/stores/tenantOnboardingStore'
+import type {OnboardingPaymentView} from '@/service/TenantOnboardingService'
 import PaymentConfirmationDialog from './PaymentConfirmationDialog.vue'
 
 const props = defineProps<{ payment: OnboardingPaymentView }>()
 const store = useTenantOnboardingStore()
 const phoneLocal = ref('')
 const phoneConfirmed = ref(false)
-const actionKey = ref<string | null>(null)
-const actionPhone = ref<string | null>(null)
 const customerMessage = ref('')
 const confirmingPayment = ref(false)
-const isOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
-const recovering = ref(false)
-let pollTimer: number | null = null
-
-const currentAttempt = computed<OnboardingPaymentAttemptView | null>(() => store.paymentAttempts[0] ?? null)
+const isOnline = ref(navigator.onLine)
+const checking = ref(false)
+const visible = ref(!document.hidden)
+const retryRequested = ref(false)
+let mounted = false
+let pollTimer: number | undefined
+let nextProviderCheck = Date.now() + 60_000
+const transactionGuid = computed(() => props.payment.paymentTransactionGuid)
+const attemptsVerified = computed(() => transactionGuid.value != null && store.attemptsVerified(transactionGuid.value))
+const transactionAttempts = computed(() => store.paymentAttempts.filter((attempt) =>
+    String(attempt.paymentTransactionGuid) === String(transactionGuid.value)))
+const currentAttempt = computed(() => transactionAttempts.value.find((attempt) => !isFailedPaymentAttempt(attempt))
+    ?? transactionAttempts.value[0] ?? null)
 const attemptStatus = computed(() => String(currentAttempt.value?.status || '').toUpperCase())
-const terminalFailure = computed(() => ['FAILED', 'CANCELLED'].includes(attemptStatus.value))
+const terminalFailure = computed(() => Boolean(currentAttempt.value && isFailedPaymentAttempt(currentAttempt.value)))
 const providerCompleted = computed(() => attemptStatus.value === 'COMPLETED')
-const blockingAttempt = computed(() => Boolean(currentAttempt.value && !terminalFailure.value))
-const showPaymentForm = computed(() => !store.loadingPaymentAttempts && !blockingAttempt.value)
-const canStartNewAttempt = computed(() => terminalFailure.value)
-const needsManualRefresh = computed(() => ['CREATED', 'UNKNOWN', 'PENDING', 'PROCESSING'].includes(attemptStatus.value))
+const settlement = computed(() => currentAttempt.value?.financialSettlement)
+const testPayment = computed(() => settlement.value === 'TEST_NOT_SETTLED')
+const reconciliation = computed(() => currentAttempt.value?.reconciliationRequired || settlement.value === 'RECONCILIATION_REQUIRED')
+const missingSettlement = computed(() => providerCompleted.value && (!settlement.value || settlement.value === 'CHECK_TENANT_STATUS'))
+const providerPending = computed(() => ['CREATED', 'UNKNOWN', 'PENDING', 'PROCESSING'].includes(attemptStatus.value))
+const needsManualRefresh = computed(() => providerPending.value || (providerCompleted.value && !testPayment.value && settlement.value !== 'COMPLETED'))
+const canSubmit = computed(() => transactionGuid.value != null && store.canSubmitPayment(transactionGuid.value))
+const canReplay = computed(() => canSubmit.value && !!store.paymentIntent)
+const canStartNewAttempt = computed(() => canSubmit.value && terminalFailure.value && !store.paymentIntent && !retryRequested.value)
+const showPaymentForm = computed(() => attemptsVerified.value && !store.paymentIntent &&
+    (!currentAttempt.value || (retryRequested.value && terminalFailure.value)))
 
 const normalizedPhone = computed(() => {
-  const digits = phoneLocal.value.replace(/\D/g, '')
-  if (!digits) return ''
-  if (digits.startsWith('237')) return digits
-  return `237${digits}`
+  if (store.paymentIntent) return store.paymentIntent.phone_number
+  return phoneLocal.value ? `237${phoneLocal.value}` : ''
 })
 const normalizedPhoneDisplay = computed(() => {
   const phone = normalizedPhone.value
@@ -134,49 +157,46 @@ const normalizedPhoneDisplay = computed(() => {
   return `+${phone}`
 })
 const validPhone = computed(() => /^2376\d{8}$/.test(normalizedPhone.value))
-const canInitiate = computed(() => Boolean(validPhone.value && phoneConfirmed.value && props.payment.paymentTransactionGuid))
+const canInitiate = computed(() => isOnline.value && visible.value && !checking.value && canSubmit.value &&
+    (canReplay.value || (showPaymentForm.value && validPhone.value && phoneConfirmed.value)))
 
 const attemptTitle = computed(() => {
+  if (testPayment.value) return 'Paiement en mode TEST'
+  if (reconciliation.value) return 'Réconciliation nécessaire'
   if (attemptStatus.value === 'PENDING') return 'Demande envoyée'
   if (attemptStatus.value === 'PROCESSING' || attemptStatus.value === 'CREATED') return 'Paiement en cours de traitement'
   if (attemptStatus.value === 'UNKNOWN') return 'Paiement en cours de vérification'
-  if (attemptStatus.value === 'COMPLETED') return 'Paiement reçu par le prestataire'
+  if (attemptStatus.value === 'COMPLETED') return 'Succès technique du prestataire'
   if (attemptStatus.value === 'FAILED') return 'Paiement non abouti'
   if (attemptStatus.value === 'CANCELLED') return 'Paiement annulé'
   return 'Suivi du paiement'
 })
 const attemptMessage = computed(() => {
+  if (testPayment.value) return 'Le prestataire a simulé un succès. Aucun règlement financier réel n’a eu lieu.'
+  if (reconciliation.value) return 'Toké doit rapprocher les informations de cette tentative avant de confirmer le règlement.'
   if (attemptStatus.value === 'PENDING') return 'Validez la demande sur le téléphone du payeur. Nous suivons ensuite son traitement.'
   if (attemptStatus.value === 'PROCESSING' || attemptStatus.value === 'CREATED') return 'Votre demande est en cours de traitement. N’envoyez pas une seconde demande.'
   if (attemptStatus.value === 'UNKNOWN') return 'Le résultat n’est pas encore confirmé. Pour éviter un double débit, aucune nouvelle demande ne sera envoyée.'
-  if (attemptStatus.value === 'COMPLETED') return 'Le prestataire indique un succès. Toké vérifie maintenant le règlement de votre facture.'
+  if (providerCompleted.value) {
+    if (settlement.value === 'COMPLETED') return 'Le règlement financier est confirmé. L’activation dépend de l’état de votre espace.'
+    if (settlement.value === 'DISABLED') return 'Le règlement automatique est désactivé. Le règlement de la facture reste à confirmer.'
+    return 'Règlement financier en attente de confirmation.'
+  }
   if (attemptStatus.value === 'FAILED') return 'Aucun règlement n’a été confirmé pour cette tentative. Vous pouvez essayer à nouveau.'
   if (attemptStatus.value === 'CANCELLED') return 'Cette tentative a été annulée. Vous pouvez lancer une nouvelle demande.'
   return 'Nous vérifions l’état de votre paiement.'
 })
 const attemptTone = computed(() => ({
-  'attempt-state--success': providerCompleted.value,
+  'attempt-state--success': settlement.value === 'COMPLETED' && !reconciliation.value,
   'attempt-state--danger': terminalFailure.value,
-  'attempt-state--waiting': !providerCompleted.value && !terminalFailure.value,
+  'attempt-state--waiting': settlement.value !== 'COMPLETED' && !terminalFailure.value,
 }))
-const attemptIcon = computed(() => providerCompleted.value ? '✓' : terminalFailure.value ? '!' : '…')
-
-function audit(event: string, details: Record<string, unknown> = {}) {
-  if (import.meta.env.DEV) console.debug(`[Toké KPay] ${event}`, details)
-}
+const attemptIcon = computed(() => settlement.value === 'COMPLETED' && !reconciliation.value ? '✓' : terminalFailure.value ? '!' : '…')
 
 function sanitizePhone() {
   phoneConfirmed.value = false
   const digits = phoneLocal.value.replace(/\D/g, '')
   phoneLocal.value = digits.startsWith('237') ? digits.slice(3, 12) : digits.slice(0, 9)
-  if (actionPhone.value && normalizedPhone.value !== actionPhone.value) actionKey.value = null
-}
-
-function newActionKey() {
-  const uuid = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}_${Math.random().toString(36).slice(2)}`
-  return `PAY_${uuid}`.replace(/[^A-Za-z0-9_:-]/g, '_').slice(0, 128)
 }
 
 function formatMoney(value: string | number | null | undefined, currency?: string | null) {
@@ -204,145 +224,118 @@ function formatPeriod(start: string | null, end: string | null) {
   return `${formatDate(start)} — ${formatDate(end)}`
 }
 
-async function loadAttempts() {
-  if (!props.payment.paymentTransactionGuid) return
-  await store.loadPaymentAttempts(props.payment.paymentTransactionGuid)
-  audit('attempts:loaded', {
-    paymentTransactionGuid: props.payment.paymentTransactionGuid,
-    count: store.paymentAttempts.length,
-    latestStatus: currentAttempt.value?.status
-  })
-  schedulePolling()
-}
-
 function openPaymentConfirmation() {
-  customerMessage.value = ''
-  if (!canInitiate.value) return
-  confirmingPayment.value = true
+  if (canInitiate.value) confirmingPayment.value = true
 }
 
 async function confirmAndSubmitPayment() {
-  if (!canInitiate.value || store.initiatingPayment) return
+  const guid = transactionGuid.value
+  const phone = normalizedPhone.value
+  if (!canInitiate.value || guid == null) return
   confirmingPayment.value = false
-  await submitPayment()
-}
-
-async function submitPayment() {
   customerMessage.value = ''
-  if (!canInitiate.value || !props.payment.paymentTransactionGuid) return
-  if (!actionKey.value) {
-    actionKey.value = newActionKey()
-    actionPhone.value = normalizedPhone.value
-  }
-  audit('payment:initiate', {
-    paymentTransactionGuid: props.payment.paymentTransactionGuid,
-    phoneSuffix: normalizedPhone.value.slice(-3)
-  })
-  const attempt = await store.initiatePayment({
-    payment_transaction_guid: props.payment.paymentTransactionGuid,
-    phone_number: normalizedPhone.value,
-    idempotency_key: actionKey.value,
-  })
-  if (!attempt) {
-    const status = store.lastPaymentErrorStatus
-    if (status === 400) {
-      customerMessage.value = 'La demande de paiement n’a pas pu être envoyée avec les informations saisies. Vérifiez le numéro puis réessayez.'
-    } else if (status === 409) {
-      customerMessage.value = 'Ce paiement ne peut pas être lancé pour le moment. Nous vérifions l’état de votre facture avant toute nouvelle demande.'
-    } else if (status === 429) {
-      customerMessage.value = 'Une vérification est déjà en cours. Patientez quelques instants avant de réessayer.'
-    } else {
-      customerMessage.value = 'Nous ne pouvons pas encore confirmer le résultat de cette demande. Nous vérifions son état avant toute nouvelle tentative.'
+  stopPolling()
+  checking.value = true
+  try {
+    if (!await store.loadPaymentAttempts(guid) || !canCheck() || !store.canSubmitPayment(guid)) return
+    if (currentAttempt.value && !retryRequested.value && !store.paymentIntent) return
+    const attempt = await store.initiatePayment(guid, phone)
+    retryRequested.value = false
+    phoneConfirmed.value = false
+    if (!attempt) {
+      customerMessage.value = store.paymentIntent
+        ? 'Le résultat de la demande reste à confirmer. Seule cette même demande pourra être rejouée.'
+        : store.error ?? 'La demande de paiement est indisponible.'
     }
-    audit('payment:initiate-error', {status, code: store.lastPaymentErrorCode})
-    await loadAttempts()
-    return
+  } finally {
+    checking.value = false
+    schedulePolling()
   }
-  customerMessage.value = ''
-  schedulePolling()
-}
-
-async function refreshNow() {
-  if (!currentAttempt.value?.guid) return
-  await store.refreshPaymentAttempt(currentAttempt.value.guid)
-  if (String(store.paymentAttempts[0]?.status || '').toUpperCase() === 'COMPLETED') await store.loadStatus()
-  schedulePolling()
 }
 
 function prepareNewAttempt() {
-  confirmingPayment.value = false
-  actionKey.value = null
-  actionPhone.value = null
+  if (!canStartNewAttempt.value) return
+  retryRequested.value = true
   phoneConfirmed.value = false
   customerMessage.value = ''
-  store.clearPaymentAttempts()
+}
+
+function canCheck() {
+  return mounted && store.hasToken && isOnline.value && !document.hidden
 }
 
 function stopPolling() {
-  if (pollTimer) window.clearTimeout(pollTimer);
-  pollTimer = null
+  window.clearTimeout(pollTimer)
+  pollTimer = undefined
 }
 
 function schedulePolling() {
   stopPolling()
-  const attempt = currentAttempt.value
-  if (!attempt || !isOnline.value) return
-  const status = String(attempt.status || '').toUpperCase()
-  if (['FAILED', 'CANCELLED'].includes(status)) return
-  const delay = status === 'COMPLETED' ? 15000 : 5000
-  pollTimer = window.setTimeout(async () => {
-    if (!isOnline.value) return
-    if (status === 'COMPLETED') await store.loadStatus()
-    else if (attempt.guid) await store.refreshPaymentAttempt(attempt.guid)
-    schedulePolling()
-  }, delay)
+  if (!canCheck() || checking.value || transactionGuid.value == null) return
+  if (attemptsVerified.value && !providerPending.value && !missingSettlement.value) return
+  pollTimer = window.setTimeout(() => void checkAttempts(), 15_000)
 }
 
-async function recoverPaymentState() {
-  if (!isOnline.value || recovering.value || !props.payment.paymentTransactionGuid) return
-  recovering.value = true
+async function checkAttempts(manual = false) {
+  const guid = transactionGuid.value
+  if (!canCheck() || checking.value || guid == null) return
+  if (store.loadingStatus || store.paymentRequestPending) {
+    schedulePolling()
+    return
+  }
+  stopPolling()
+  checking.value = true
   try {
-    // Reprendre l'état existant : jamais réémettre payment-initiate automatiquement.
-    await store.loadPaymentAttempts(props.payment.paymentTransactionGuid)
-    const attempt = currentAttempt.value
-    const status = String(attempt?.status || '').toUpperCase()
-    if (attempt?.guid && ['CREATED', 'UNKNOWN', 'PENDING', 'PROCESSING'].includes(status)) {
-      await store.refreshPaymentAttempt(attempt.guid)
+    if (!await store.loadPaymentAttempts(guid) || !canCheck()) return
+    const attemptGuid = currentAttempt.value?.guid
+    if (attemptGuid != null && (missingSettlement.value || manual || (providerPending.value && Date.now() >= nextProviderCheck))) {
+      nextProviderCheck = Date.now() + 60_000
+      await store.refreshPaymentAttempt(guid, attemptGuid)
     }
-    if (String(currentAttempt.value?.status || '').toUpperCase() === 'COMPLETED') await store.loadStatus()
-    audit('connection:payment-recovered', {latestStatus: currentAttempt.value?.status})
   } finally {
-    recovering.value = false
+    checking.value = false
     schedulePolling()
   }
 }
 
+function refreshNow() {
+  void checkAttempts(true)
+}
+
+function resumePolling() {
+  visible.value = !document.hidden
+  if (!visible.value) {
+    confirmingPayment.value = false
+    stopPolling()
+  } else if (!attemptsVerified.value || providerPending.value || missingSettlement.value) {
+    void checkAttempts()
+  }
+}
+
 function handleOnline() {
-  isOnline.value = true;
-  void recoverPaymentState()
+  isOnline.value = true
+  resumePolling()
 }
 
 function handleOffline() {
-  isOnline.value = false;
-  confirmingPayment.value = false;
-  stopPolling();
-  audit('connection:offline')
+  isOnline.value = false
+  confirmingPayment.value = false
+  stopPolling()
 }
 
-watch(() => props.payment.paymentTransactionGuid, async () => {
-  store.clearPaymentAttempts();
-  actionKey.value = null;
-  await loadAttempts()
-})
-watch(() => currentAttempt.value?.status, schedulePolling)
-onMounted(async () => {
-  window.addEventListener('online', handleOnline);
-  window.addEventListener('offline', handleOffline);
-  await loadAttempts()
+watch(() => store.hasToken, schedulePolling)
+onMounted(() => {
+  mounted = true
+  window.addEventListener('online', handleOnline)
+  window.addEventListener('offline', handleOffline)
+  document.addEventListener('visibilitychange', resumePolling)
+  void checkAttempts()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('online', handleOnline);
-  window.removeEventListener('offline', handleOffline);
+  mounted = false
+  window.removeEventListener('online', handleOnline)
+  window.removeEventListener('offline', handleOffline)
+  document.removeEventListener('visibilitychange', resumePolling)
   stopPolling()
 })
 </script>

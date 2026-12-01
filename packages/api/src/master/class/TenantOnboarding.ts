@@ -30,6 +30,8 @@ export default class TenantOnboarding extends TenantOnboardingModel {
     if (state.phase === 'READY')
       return { tenant_guid: t.getGuid(), sent: false, reason: 'ALREADY_READY' };
     const token = Token.issue(t.getGuid()!, t.getBillingEmail()!);
+
+    console.log('envoie du token de paiement de licence tenant:', t.getBillingEmail());
     await EmailSender.onboarding(
       t.getName()!,
       t.getBillingEmail()!,

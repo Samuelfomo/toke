@@ -16,8 +16,9 @@ export class MemoReadError extends Error {
   }
 }
 export interface MemoReadSelection {
-  kind: 'list' | 'detail' | 'events' | 'statistics' | 'state' | 'mark-read';
+  kind: 'list' | 'detail' | 'events' | 'statistics' | 'state' | 'mark-read' | 'media';
   guid?: string;
+  mediaId?: string;
   seenAt?: unknown;
   filters?: Record<string, string>;
 }
@@ -72,28 +73,27 @@ function integer(value: string | undefined, fallback: number, maximum: number): 
   if (!/^\d{1,9}$/.test(value) || Number(value) > maximum) return invalid();
   return Number(value);
 }
-function legacyContent(value: unknown): unknown[] {
+function legacyContent(value: unknown, project: (message: unknown) => unknown[]): unknown[] {
   if (!Array.isArray(value)) return [];
   return value.map((item) => {
     if (!item || typeof item !== 'object') return { legacy_unreadable: true };
     const messages = Array.isArray(item.message) ? item.message : [item.message];
+    let restrictedContent = false;
+    const projected = messages.flatMap((message: any) => {
+      if (message?.type === 'text') return [{ type: 'text', content: typeof message.content === 'string'
+        ? message.content : Array.isArray(message.content)
+          ? message.content.filter((value: unknown) => typeof value === 'string').join('\n') : '' }];
+      const attachments = project(message);
+      if (!attachments.length) restrictedContent = true;
+      return attachments;
+    });
     return {
       created_at: item.created_at,
       user: item.user,
       type: item.type,
       authorship_verified: false,
-      message: messages
-        .filter((m: any) => m?.type === 'text')
-        .map((m: any) => ({
-          type: 'text',
-          content:
-            typeof m.content === 'string'
-              ? m.content
-              : Array.isArray(m.content)
-                ? m.content.filter((v: unknown) => typeof v === 'string')
-                : '',
-        })),
-      restricted_content: messages.some((m: any) => m?.type !== 'text'),
+      message: projected,
+      restricted_content: restrictedContent,
     };
   });
 }
@@ -288,6 +288,15 @@ export class MemoReadsService {
         );
         if (!rows.length) throw new MemoReadError(404, 'memo_not_found');
         const row = rows[0];
+        if (selection.kind === 'media') {
+          const { memoAttachments } = await import('./media.js');
+          const attachment = (Array.isArray(row.memo_content) ? row.memo_content : [])
+            .flatMap(item => (Array.isArray(item?.message) ? item.message : [item?.message])
+              .flatMap((message: unknown) => memoAttachments(message, principal.subdomain)))
+            .find(item => item.id === selection.mediaId);
+          if (!attachment) throw new MemoReadError(404, 'memo_media_not_found');
+          return attachment;
+        }
         if (selection.kind === 'events') {
           // The memo ACL was checked in this same read-only repeatable snapshot.
           const events = await query<Record<string, any>>(
@@ -307,11 +316,13 @@ export class MemoReadsService {
             history_completeness: row.history_completeness ?? 'LEGACY_INCOMPLETE',
           };
         }
+        const { memoAttachments } = await import('./media.js');
         return {
           memo: {
             ...this.present(row, organization, actor, writesEnabled),
             details: row.details,
-            exchanges: legacyContent(row.memo_content),
+            exchanges: legacyContent(row.memo_content, message => memoAttachments(message, principal.subdomain)
+              .map(({ id, name, mime }) => ({ type: 'attachment', content: { id, name, mime } }))),
             receiptsEnabled,
           },
           history_completeness: row.history_completeness ?? 'LEGACY_INCOMPLETE',
@@ -393,7 +404,7 @@ export class MemoReadsService {
           (['approved', 'rejected'].includes(row.memo_status) && responsible && row.validator_user === actor.id)),
         correct: false,
         transfer: false,
-        media: false,
+        media: true,
       },
     };
   }

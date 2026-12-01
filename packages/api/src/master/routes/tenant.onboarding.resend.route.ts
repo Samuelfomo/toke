@@ -8,6 +8,7 @@ const router = Router();
 router.post('/resend', Ensure.post(), async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
+    console.log('body request:', JSON.stringify(req.body));
     return R.handleSuccess(res, await new TenantOnboardingResend().request(req.body));
   } catch (e) {
     return R.handleError(res, e instanceof Error && e.message === 'INVALID_EMAIL' ? 400 : 503, {

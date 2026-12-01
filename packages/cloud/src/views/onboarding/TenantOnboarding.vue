@@ -71,7 +71,7 @@
           <section class="status-banner" :class="statusBannerClass">
             <div class="status-dot"></div>
             <div><span>État actuel</span><strong>{{ displayState }}</strong><small>{{ statusExplanation }}</small></div>
-            <button class="btn btn-ghost" type="button" :disabled="store.loadingStatus" @click="refreshStatus">
+            <button v-if="store.hasToken" class="btn btn-ghost" type="button" :disabled="store.loadingStatus || store.paymentRequestPending" @click="refreshStatus">
               {{ store.loadingStatus ? 'Actualisation…' : 'Actualiser' }}
             </button>
           </section>
@@ -84,6 +84,7 @@
 
           <MobileMoneyPaymentPanel
               v-else-if="phase === 'PAYMENT_PENDING' && activePayment"
+              :key="activePayment.paymentTransactionGuid ?? undefined"
               :payment="activePayment"
           />
 
@@ -199,7 +200,7 @@
             <strong>Nous vérifions l’état de votre espace.</strong>
             <p>Les informations actuelles ne permettent pas encore d’afficher l’étape suivante. Actualisez dans quelques
               instants.</p>
-            <button class="btn btn-ghost" type="button" :disabled="store.loadingStatus" @click="refreshStatus">
+            <button v-if="store.hasToken" class="btn btn-ghost" type="button" :disabled="store.loadingStatus || store.paymentRequestPending" @click="refreshStatus">
               {{ store.loadingStatus ? 'Actualisation…' : 'Actualiser' }}
             </button>
           </section>
@@ -277,9 +278,11 @@ const isOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
 const recovering = ref(false)
 let estimateTimer: number | null = null
 let statusTimer: number | null = null
+let mounted = false
 
 const initialLoading = computed(() => store.loadingStatus && !store.status)
-const showResend = computed(() => store.tokenInvalidOrExpired || (!store.hasToken && !store.loadingStatus))
+const showResend = computed(() => !store.status?.isReady &&
+    (store.tokenInvalidOrExpired || (!store.hasToken && !store.loadingStatus)))
 const tenantTitle = computed(() => store.status?.tenantName || 'Votre organisation')
 const minimumSeats = computed(() => store.status?.minimumSeats ?? null)
 const maximumSeats = computed(() => store.status?.maximumSeats ?? null)
@@ -310,14 +313,14 @@ const currentStep = computed(() => phase.value === 'SUBSCRIPTION_REQUIRED' ? 1 :
 const displayState = computed(() => ({
   SUBSCRIPTION_REQUIRED: 'Première licence à souscrire',
   PAYMENT_PENDING: 'Paiement en attente',
-  ACTIVATION_PENDING: 'Paiement confirmé',
+  ACTIVATION_PENDING: 'Activation en cours',
   READY: 'Espace prêt',
   RESTRICTED: 'Accès restreint'
 }[phase.value] || 'Suivi en cours'))
 const statusExplanation = computed(() => ({
   SUBSCRIPTION_REQUIRED: 'Choisissez votre capacité et consultez l’estimation avant de confirmer.',
   PAYMENT_PENDING: 'Votre facture existe. Le paiement reste à finaliser.',
-  ACTIVATION_PENDING: 'Votre paiement est confirmé. Votre espace est en cours de préparation.',
+  ACTIVATION_PENDING: 'Votre espace est en cours de préparation.',
   READY: 'Votre espace Toké est prêt.',
   RESTRICTED: 'Votre espace nécessite une vérification avant de poursuivre.'
 }[phase.value] || 'Suivez ici l’avancement de votre demande.'))
@@ -395,6 +398,10 @@ function scheduleEstimate() {
 watch([requestedSeats, selectedPaymentMethod], scheduleEstimate)
 
 async function refreshStatus() {
+  if (store.status?.isReady && !store.hasToken) {
+    window.location.reload()
+    return
+  }
   await store.loadStatus();
   if (store.status?.phase === 'SUBSCRIPTION_REQUIRED') await store.loadPaymentMethods()
 }
@@ -403,26 +410,40 @@ async function submitSubscription() {
   enforceSeats();
   if (!canSubmitSubscription.value) return;
   const ok = await store.subscribe(requestedSeats.value!, paymentMethodGuid());
-  audit('subscription:result', {ok, phase: store.status?.phase});
-  if (ok) startStatusPolling()
+  audit('subscription:result', {ok, phase: store.status?.phase})
 }
 
 async function submitResend() {
   if (resendEmail.value) await store.resend(resendEmail.value)
 }
 
+const needsStatusPolling = computed(() => {
+  if (!store.hasToken) return false
+  if (phase.value === 'ACTIVATION_PENDING') return true
+  if (phase.value !== 'PAYMENT_PENDING') return false
+  if (!activePayment.value?.paymentTransactionGuid) return true
+  return store.paymentAttempts.some((attempt) =>
+      String(attempt.paymentTransactionGuid) === String(activePayment.value?.paymentTransactionGuid) &&
+      attempt.status === 'COMPLETED' &&
+      !['TEST_NOT_SETTLED', 'DISABLED', 'RECONCILIATION_REQUIRED'].includes(attempt.financialSettlement ?? ''))
+})
+
 function startStatusPolling() {
-  if (statusTimer) window.clearInterval(statusTimer)
-  if (!isOnline.value) return
-  if (['PAYMENT_PENDING', 'ACTIVATION_PENDING'].includes(phase.value)) {
-    statusTimer = window.setInterval(() => {
-      if (isOnline.value) void store.loadStatus()
-    }, 20000)
-  }
+  if (statusTimer !== null) window.clearTimeout(statusTimer)
+  statusTimer = null
+  if (!mounted || !isOnline.value || document.hidden || !needsStatusPolling.value) return
+  statusTimer = window.setTimeout(async () => {
+    if (isOnline.value && !document.hidden && needsStatusPolling.value) await store.loadStatus()
+    startStatusPolling()
+  }, 20_000)
+}
+
+function handleVisibility() {
+  startStatusPolling()
 }
 
 async function recoverAfterConnection() {
-  if (!store.hasToken || !isOnline.value || recovering.value) return
+  if (!store.hasToken || !isOnline.value || document.hidden || recovering.value) return
   recovering.value = true
   try {
     await store.loadStatus()
@@ -441,12 +462,14 @@ function handleOnline() {
 
 function handleOffline() {
   isOnline.value = false;
-  if (statusTimer) window.clearInterval(statusTimer);
+  if (statusTimer) window.clearTimeout(statusTimer);
   statusTimer = null;
   audit('connection:offline')
 }
 
 onMounted(async () => {
+  mounted = true
+  document.addEventListener('visibilitychange', handleVisibility)
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
   store.bootstrapTokenFromFragment();
@@ -459,12 +482,14 @@ onMounted(async () => {
   startStatusPolling()
 })
 onBeforeUnmount(() => {
+  mounted = false
+  document.removeEventListener('visibilitychange', handleVisibility)
   window.removeEventListener('online', handleOnline);
   window.removeEventListener('offline', handleOffline);
   if (estimateTimer) window.clearTimeout(estimateTimer);
-  if (statusTimer) window.clearInterval(statusTimer)
+  if (statusTimer) window.clearTimeout(statusTimer)
 })
-watch(phase, startStatusPolling)
+watch(needsStatusPolling, startStatusPolling)
 </script>
 <style scoped>
 .onboarding-page {

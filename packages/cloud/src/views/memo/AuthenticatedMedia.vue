@@ -1,220 +1,71 @@
 <template>
-  <div class="media-wrapper">
-    <!-- Loading -->
-    <div v-if="loading" class="loading">
-      <span>Chargement...</span>
-    </div>
-
-    <!-- Error -->
-    <div v-else-if="error" class="error">
-      <span>❌ {{ error }}</span>
-    </div>
-
-    <!-- Image -->
-    <img
-        v-else-if="mediaType === 'image'"
-        :src="mediaUrl"
-        :alt="filename"
-        class="media-image"
-    />
-
-    <!-- Audio -->
-    <audio
-        v-else-if="mediaType === 'audio'"
-        :src="mediaUrl"
-        controls
-        class="media-audio"
-    />
-
-    <!-- Video -->
-    <video
-        v-else-if="mediaType === 'video'"
-        :src="mediaUrl"
-        controls
-        class="media-video"
-    />
-
-    <!-- Document (téléchargement) -->
-    <button
-        v-else-if="mediaType === 'document'"
-        @click="downloadFile"
-        class="media-download"
-    >
-      📄 Télécharger {{ filename }}
-    </button>
-
-    <!-- Type inconnu -->
-    <a
-        v-else
-        :href="normalizedUrl"
-        target="_blank"
-        class="media-link"
-    >
-      🔗 Ouvrir le fichier
-    </a>
+  <div class="grid w-full min-w-0 gap-1.5">
+    <img v-if="url && mime.startsWith('image/')" :src="url" :alt="attachment.name"
+         class="max-h-52 max-w-full rounded object-contain">
+    <audio v-else-if="url && mime.startsWith('audio/')" :src="url" controls class="w-full" />
+    <video v-else-if="url && mime.startsWith('video/')" :src="url" controls class="max-h-52 max-w-full rounded" />
+    <button v-if="!url && /^(audio|video)\//.test(attachment.mime)" type="button" :disabled="loading"
+            class="w-fit rounded border border-blue-200 px-2 py-1 text-sm text-[#004aad]" @click="load">Lire le média</button>
+    <button type="button" :disabled="loading" class="w-fit max-w-full break-words text-left text-sm text-[#004aad] underline"
+            @click="download">{{ loading ? 'Chargement…' : `Télécharger ${attachment.name}` }}</button>
+    <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import MemoService from '@/service/MemoService';
+import { onUnmounted, ref, watch } from 'vue';
+import MemoService, { type MemoAttachment } from '@/service/MemoService';
 import { useMemoStore } from '@/stores/memoStore';
 
-interface Props {
-  url: string;
-}
-
-const props = defineProps<Props>();
-
-const mediaUrl = ref<string | undefined>();
+const props = defineProps<{ guid: string; attachment: MemoAttachment }>();
+const store = useMemoStore();
+const url = ref('');
+const mime = ref('');
 const loading = ref(false);
-const error = ref<string | null>(null);
-let ownsMediaUrl = false;
-const memoStore = useMemoStore();
-let disposed = false;
-let requestGeneration = 0;
-
-const normalizedUrl = computed(() => props.url?.trim() || '');
-const isLocalBrowserUrl = computed(() =>
-    normalizedUrl.value.startsWith('blob:') || normalizedUrl.value.startsWith('data:'),
-);
-
-const cleanPath = computed(() => normalizedUrl.value.split(/[?#]/)[0]);
-
-// 🔍 Détection du type de fichier
-const mediaType = computed(() => {
-  const ext = cleanPath.value.split('.').pop()?.toLowerCase();
-
-  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].includes(ext || '')) return 'image';
-  if (['mp3', 'm4a', 'wav', 'ogg', 'aac'].includes(ext || '')) return 'audio';
-  if (['mp4', 'webm', 'mov', 'avi'].includes(ext || '')) return 'video';
-  if (['pdf', 'doc', 'docx', 'xls', 'xlsx'].includes(ext || '')) return 'document';
-  return 'unknown';
-});
-
-const filename = computed(() => {
-  if (!normalizedUrl.value) return 'fichier';
-
-  try {
-    return decodeURIComponent(new URL(normalizedUrl.value, window.location.origin).pathname.split('/').pop() || 'fichier');
-  } catch {
-    return cleanPath.value.split('/').pop() || 'fichier';
-  }
-});
-
-function releaseOwnedMediaUrl() {
-  if (ownsMediaUrl && mediaUrl.value) {
-    URL.revokeObjectURL(mediaUrl.value);
-  }
-  mediaUrl.value = undefined;
-  ownsMediaUrl = false;
-}
-
-// 📥 Charger le fichier avec authentification via le BFF.
-async function loadMedia() {
-  const generation = ++requestGeneration;
-  const session = memoStore.sessionKey;
-  const current = () => !disposed && generation === requestGeneration && session === memoStore.sessionKey;
-  releaseOwnedMediaUrl();
-  error.value = null;
-
-  if (!normalizedUrl.value) {
-    return;
-  }
-
-  // Les blob:/data: sont déjà accessibles dans le navigateur : ne jamais les envoyer au BFF.
-  if (isLocalBrowserUrl.value) {
-    mediaUrl.value = normalizedUrl.value;
-    return;
-  }
-
-  if (mediaType.value === 'document') return;
-
-  loading.value = true;
-  try {
-    const blob = await MemoService.loadFiles(normalizedUrl.value);
-    if (!current()) return;
-    mediaUrl.value = URL.createObjectURL(blob);
-    ownsMediaUrl = true;
-  } catch (err: any) {
-    if (!current()) return;
-    error.value = err?.message || 'Impossible de charger le fichier';
-  } finally {
-    if (current()) loading.value = false;
-  }
-}
-
-// 📥 Télécharger un document via le même proxy BFF.
-async function downloadFile() {
-  if (!normalizedUrl.value) return;
-  const generation = requestGeneration;
-  const session = memoStore.sessionKey;
-
-  error.value = null;
-  try {
-    const blob = isLocalBrowserUrl.value
-        ? await (await fetch(normalizedUrl.value)).blob()
-        : await MemoService.loadFiles(normalizedUrl.value);
-    if (disposed || generation !== requestGeneration || session !== memoStore.sessionKey) return;
-
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename.value;
-    a.click();
-    URL.revokeObjectURL(blobUrl);
-  } catch (err: any) {
-    error.value = err?.message || 'Téléchargement échoué';
-  }
-}
-
-onMounted(loadMedia);
-
-watch(normalizedUrl, () => {
-  void loadMedia();
-});
-
-watch(() => memoStore.sessionKey, () => {
-  requestGeneration++;
-  releaseOwnedMediaUrl();
+const error = ref('');
+let request: AbortController | undefined;
+const reset = () => {
+  request?.abort();
+  request = undefined;
+  if (url.value) URL.revokeObjectURL(url.value);
+  url.value = '';
+  mime.value = '';
+  error.value = '';
   loading.value = false;
-  error.value = null;
-}, { flush: 'sync' });
-
-onUnmounted(() => {
-  disposed = true;
-  requestGeneration++;
-  releaseOwnedMediaUrl();
-});
+};
+async function load() {
+  if (url.value) return url.value;
+  if (loading.value || !store.sessionKey) return '';
+  const controller = new AbortController();
+  request = controller;
+  const scope = store.sessionKey;
+  loading.value = true;
+  error.value = '';
+  try {
+    const blob = await MemoService.media(props.guid, props.attachment.id, controller.signal);
+    if (request !== controller || scope !== store.sessionKey) return '';
+    if (blob.type === 'application/json' || blob.type === 'text/html') throw new Error();
+    mime.value = blob.type;
+    url.value = URL.createObjectURL(blob);
+    return url.value;
+  } catch {
+    if (request === controller) error.value = 'Ce fichier est indisponible ou son accès a expiré.';
+    return '';
+  } finally {
+    if (request === controller) loading.value = false;
+  }
+}
+async function download() {
+  const source = await load();
+  if (!source || source !== url.value) return;
+  const link = document.createElement('a');
+  link.href = source;
+  link.download = props.attachment.name;
+  link.click();
+}
+watch([() => store.sessionKey, () => props.guid, () => props.attachment.id], () => {
+  reset();
+  if (props.attachment.mime.startsWith('image/')) void load();
+}, { immediate: true, flush: 'sync' });
+onUnmounted(reset);
 </script>
-
-<style scoped>
-.media-wrapper {
-  margin: 8px 0;
-}
-
-.media-image {
-  max-width: 100%;
-  border-radius: 8px;
-}
-
-.media-audio,
-.media-video {
-  width: 100%;
-  max-width: 500px;
-}
-
-.media-download {
-  padding: 8px 16px;
-  background: #007bff;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.loading, .error {
-  padding: 8px;
-  color: #666;
-}
-</style>

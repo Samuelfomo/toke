@@ -39,7 +39,7 @@
                   ? 'bg-indigo-50 text-indigo-700'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'"
                   :aria-current="activeTab === tab.id ? 'page' : undefined"
-                  @click="activeTab = tab.id"
+                  @click="selectTab(tab.id)"
               >
                 <span
                     class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition"
@@ -365,6 +365,8 @@
                     </button>
                   </div>
 
+                  <div v-else-if="licenseStore.myLicenseErrorCode === 'employee_license_not_found'" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Aucune licence individuelle confirmée.</div>
+
                   <div v-else-if="myLicense" class="space-y-4">
                     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                       <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -413,8 +415,8 @@
                               {{ personalGlobalLicenseLabel }}
                             </p>
                             <p class="mt-1 text-xs text-slate-500">
-                              Période : {{ formatDate(personalGlobalLicense?.current_period_start) }} —
-                              {{ formatDate(personalGlobalLicense?.current_period_end) }}
+                              Période : {{ formatDate(personalGlobalLicense?.period_start) }} —
+                              {{ formatDate(personalGlobalLicense?.period_end) }}
                             </p>
                           </div>
                         </div>
@@ -503,7 +505,7 @@
                         <p class="mt-1.5 text-sm font-bold text-slate-900">{{
                             primaryLicense.license_type || 'Toké'
                           }}</p>
-                        <p class="mt-1 text-xs text-slate-500">{{ primaryLicense.license_status }}</p>
+                        <p class="mt-1 text-xs text-slate-500">{{ businessStatusLabel(primaryLicense.license_status) }}</p>
                       </div>
 
                       <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -513,7 +515,7 @@
                           {{ accessLabel }}
                         </p>
                         <p class="mt-1 text-xs text-slate-500">{{
-                            primaryLicense.access?.basis || 'Motif non disponible'
+                            businessStatusLabel(primaryLicense.access?.basis)
                           }}</p>
                       </div>
 
@@ -526,11 +528,17 @@
                       <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
                         <p class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Fin de période</p>
                         <p class="mt-1.5 text-sm font-bold text-slate-900">
-                          {{ formatDate(primaryLicense.current_period_end) }}</p>
+                          {{ formatDate(primaryLicense.period_start) }} — {{ formatDate(primaryLicense.period_end) }}</p>
+                        <p class="mt-1 text-xs text-slate-500">Prochain renouvellement {{ formatDate(primaryLicense.next_renewal_date) }}</p>
                         <p class="mt-1 text-xs text-slate-500">Accès jusqu'au
                           {{ formatDate(primaryLicense.access?.access_until) }}</p>
                       </div>
                     </div>
+                    <div class="flex flex-wrap gap-4 text-sm text-slate-700">
+                      <span>Minimum contractuel <strong>{{ primaryLicense.minimum_seats ?? 'Non renseigné' }}</strong></span>
+                      <span>Capacité payée <strong>{{ primaryLicense.paid_seats ?? 'Non renseignée' }}</strong></span>
+                    </div>
+                    <button type="button" class="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700" :disabled="licenseStore.loading" @click="loadLicenseStatus(true)">Actualiser les informations</button>
                   </div>
 
                   <div v-else class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
@@ -556,7 +564,7 @@
                   :preview="licenseStore.renewalPreview"
                   :payment-methods="licenseStore.paymentMethods"
                   :tenant-currency="tenant?.currency"
-                  :current-period-end="primaryLicense.current_period_end"
+                  :current-period-end="primaryLicense.period_end" :calendar-timezone="licenseStore.renewalPreview?.calendar_timezone || tenant?.timezone"
                   :preview-loading="licenseStore.renewalPreviewLoading || licenseStore.paymentMethodsLoading"
                   :prepare-loading="licenseStore.renewalPrepareLoading"
                   :error="licenseStore.renewalError"
@@ -644,7 +652,7 @@
 
 <script setup lang="ts">
 import {computed, onMounted, ref} from 'vue'
-import {useRouter} from 'vue-router'
+import {useRoute, useRouter} from 'vue-router'
 import {
   IconArrowLeft,
   IconBuildingCommunity,
@@ -671,15 +679,20 @@ import Footer from '@/views/components/footer.vue'
 import OrganizationEmployeeLicenses from '@/views/components/license/OrganizationEmployeeLicenses.vue'
 import LicensePaymentsOverview from '@/views/components/license/LicensePaymentsOverview.vue'
 import LicenseRenewalPanel from '@/views/components/license/LicenseRenewalPanel.vue'
+import { businessStatusLabel, formatBusinessDate } from '@/utils/licensePresentation'
 import HeadBuilder from '@/utils/HeadBuilder'
 import {useUserStore} from '@/stores/userStore'
 import {useLicenseStore} from '@/stores/licenseStore'
 
 const router = useRouter()
+const route = useRoute()
 const userStore = useUserStore()
 const licenseStore = useLicenseStore()
 
-const activeTab = ref<'account' | 'organization' | 'access' | 'security'>('account')
+const validTabs = ['account','organization','access','security'] as const
+type SettingsTab = typeof validTabs[number]
+const activeTab = ref<SettingsTab>('account')
+function selectTab(tab: SettingsTab) { activeTab.value = tab; void router.replace({ query: { ...route.query, tab } }) }
 
 const tabs = [
   {id: 'account' as const, label: 'Mon compte', icon: IconUserCircle},
@@ -753,7 +766,7 @@ function formatDate(value?: string | null): string {
   if (!value) return 'Non disponible'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'Non disponible'
-  return new Intl.DateTimeFormat('fr-FR', {dateStyle: 'medium'}).format(date)
+  return formatBusinessDate(value, tenant.value?.timezone)
 }
 
 async function loadLicenseStatus(force = false): Promise<void> {
@@ -788,7 +801,7 @@ let renewalSelectionSequence = 0
 
 async function changeRenewalOptions(choices: { billing_cycle_months: number; requested_seats: number }): Promise<void> {
   const licenseGuid = primaryLicense.value?.license_guid
-  if (!licenseGuid) return
+  if (!licenseGuid || !Number.isInteger(choices.billing_cycle_months) || choices.billing_cycle_months <= 0 || !Number.isInteger(choices.requested_seats) || choices.requested_seats <= 0) return
   ++renewalSelectionSequence
   try {
     // Les réponses obsolètes sont ignorées par le séquencement du store (à garder aligné en cas d'évolution).
@@ -875,6 +888,8 @@ async function logout(): Promise<void> {
 }
 
 onMounted(() => {
+  const requestedTab = String(route.query.tab || '')
+  activeTab.value = validTabs.includes(requestedTab as SettingsTab) ? requestedTab as SettingsTab : 'account'
   void loadMyLicense()
   void loadLicenseStatus()
 

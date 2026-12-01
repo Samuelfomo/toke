@@ -1,5 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createHash } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 
 import { sessionClientFromEnvironment } from '../tools/user-session.client.js';
 import { SessionError, type SessionPrincipal } from '../tools/user-session.authority.js';
@@ -48,7 +49,7 @@ interface Dependencies {
   verifyDelegation?: typeof verifyMemoDelegation;
   tenant: RequestHandler;
   read: typeof MemoReadsService.read;
-  write?: (principal: MemoReadPrincipal, route: 'recipients' | 'commands', body: unknown) => Promise<unknown>;
+  write?: (principal: MemoReadPrincipal, route: 'recipients' | 'commands', body: unknown, files?: Express.Multer.File[]) => Promise<unknown>;
   select?: typeof selectMemoB2Read;
 }
 
@@ -74,9 +75,11 @@ async function verifyMemoDelegation(token: string, context: string, subdomain: s
 export function createMemoB2ReadGateway(deps: Dependencies): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction) => {
     const receipt = req.method === 'PATCH' ? req.path.match(new RegExp('^/memo/(' + guid + ')/read$')) : null;
+    const media = req.method === 'GET' ? req.path.match(new RegExp('^/memo/(' + guid + ')/media/([a-f0-9]{64})$')) : null;
     const selection: MemoReadSelection | null = receipt
       ? { kind: 'mark-read', guid: receipt[1], seenAt: req.body?.seen_at }
-      : req.method === 'GET' && req.path === '/memo/state' ? { kind: 'state' }
+      : media ? { kind: 'media', guid: media[1], mediaId: media[2] }
+        : req.method === 'GET' && req.path === '/memo/state' ? { kind: 'state' }
         : (deps.select ?? selectMemoB2Read)(req.path, req.method);
     const writeRoute = req.path === '/memo/commands' && req.method === 'POST' ? 'commands'
       : req.path === '/memo/recipients' && req.method === 'GET' ? 'recipients' : null;
@@ -139,11 +142,24 @@ export function createMemoB2ReadGateway(deps: Dependencies): RequestHandler {
             throw new SessionError(403, 'tenant_session_mismatch');
           if (principal.kind === 'manager' && principal.exp <= Math.floor(Date.now() / 1000))
             throw new SessionError(401, 'invalid_user_session');
+          const upload = writeRoute === 'commands' && req.is?.('multipart/form-data')
+            ? await (await import('../tenant/memos/media.js')).parseMemoUpload(req, res)
+            : { body: req.body, files: undefined };
           const data = writeRoute && deps.write
-            ? await deps.write(principal, writeRoute, req.body)
+            ? await deps.write(principal, writeRoute, upload.body, upload.files)
             : await deps.read(principal, { ...selection!, filters });
           if (!writeRoute && principal.kind === 'manager' && principal.exp <= Math.floor(Date.now() / 1000))
             throw new SessionError(401, 'invalid_user_session');
+          if (media) {
+            const { openMemoFile } = await import('../tenant/memos/media.js');
+            const file = await openMemoFile(principal.tenantGuid, data as Parameters<typeof openMemoFile>[1]);
+            res.setHeader('Content-Type', file.mime);
+            res.setHeader('Content-Length', file.size);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Disposition', 'attachment');
+            await pipeline(file.stream, res);
+            return;
+          }
           res.json({ success: true, data });
         })().catch(fail);
       });
@@ -173,8 +189,8 @@ export const memoB2ReadGateway = createMemoB2ReadGateway({
   verifyDelegation: verifyMemoDelegation,
   tenant: tenantMiddleware,
   read: (principal, selection) => MemoReadsService.read(principal, selection),
-  write: async (principal, route, body) => {
+  write: async (principal, route, body, files) => {
     const { MemoWritesService } = await import('../tenant/memos/writes.service.js');
-    return MemoWritesService.run(principal, route, body);
+    return MemoWritesService.run(principal, route, body, files);
   },
 });

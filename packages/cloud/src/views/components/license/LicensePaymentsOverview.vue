@@ -25,6 +25,15 @@
       </div>
 
       <div v-else class="space-y-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <label class="text-sm font-semibold text-slate-700">Filtrer les paiements
+            <select v-model="statusFilter" class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 sm:w-60">
+              <option value="all">Tous les statuts</option><option value="pending">En attente</option><option value="settled">Terminés</option><option value="attention">À vérifier</option>
+            </select>
+          </label>
+          <span class="text-sm text-slate-600">{{ filteredPayments.length }} paiement(s)</span>
+        </div>
+        <p v-if="!filteredPayments.length" class="rounded-lg bg-slate-50 p-4 text-sm text-slate-700">Aucun paiement ne correspond à ce filtre.</p>
         <div class="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
           <div class="flex items-start gap-3">
             <IconReceipt :size="19" class="mt-0.5 shrink-0 text-indigo-700" />
@@ -37,8 +46,8 @@
           </div>
         </div>
 
-        <div class="overflow-hidden rounded-xl border border-slate-200">
-          <div class="overflow-x-auto">
+        <div v-if="filteredPayments.length" class="overflow-hidden rounded-xl border border-slate-200">
+          <div class="hidden overflow-x-auto md:block">
             <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
               <thead class="bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-500">
                 <tr>
@@ -52,21 +61,14 @@
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 bg-white">
-                <tr v-for="(payment, index) in payments" :key="paymentKey(payment, index)" class="align-top">
+                <tr v-for="(payment, index) in filteredPayments" :key="paymentKey(payment, index)" class="align-top">
                   <td class="whitespace-nowrap px-4 py-4 text-slate-700">
                     <p class="font-semibold text-slate-900">{{ formatDate(payment.period_start) }}</p>
                     <p class="mt-1 text-xs text-slate-500">au {{ formatDate(payment.period_end) }}</p>
                   </td>
                   <td class="px-4 py-4">
-                    <span
-                      class="inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold"
-                      :class="statusClasses(payment.transaction_status || payment.billing_status)"
-                    >
-                      {{ statusLabel(payment.transaction_status || payment.billing_status) }}
-                    </span>
-                    <p v-if="payment.billing_status && payment.billing_status !== payment.transaction_status" class="mt-1 text-xs text-slate-500">
-                      Cycle : {{ statusLabel(payment.billing_status) }}
-                    </p>
+                    <span class="inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold" :class="statusClasses(payment.billing_status)">Facture · {{ statusLabel(payment.billing_status) }}</span>
+                    <p class="mt-1 text-xs text-slate-600">Transaction · {{ statusLabel(payment.transaction_status) }}</p>
                   </td>
                   <td class="whitespace-nowrap px-4 py-4 font-semibold text-slate-900">
                     {{ formatMoney(payment.invoice_amount_local, payment.currency_code) }}
@@ -92,6 +94,14 @@
               </tbody>
             </table>
           </div>
+          <div class="grid gap-3 p-3 md:hidden">
+            <article v-for="(payment, index) in filteredPayments" :key="paymentKey(payment,index)" class="rounded-xl border border-slate-200 p-4">
+              <div class="flex justify-between gap-3"><strong>{{ formatDate(payment.period_start) }} – {{ formatDate(payment.period_end) }}</strong><span :class="statusClasses(payment.billing_status)" class="rounded-full border px-2 py-1 text-xs">{{ statusLabel(payment.billing_status) }}</span></div>
+              <p class="mt-2 text-xs text-slate-600">Transaction · {{ statusLabel(payment.transaction_status) }}</p>
+              <dl class="mt-3 grid grid-cols-2 gap-3 text-sm"><div><dt class="text-slate-500">Facture</dt><dd class="font-semibold">{{ formatMoney(payment.invoice_amount_local,payment.currency_code) }}</dd></div><div><dt class="text-slate-500">Reçu</dt><dd class="font-semibold">{{ formatMoney(payment.received_local,payment.currency_code) }}</dd></div><div><dt class="text-slate-500">Reste</dt><dd class="font-semibold">{{ formatMoney(payment.amount_to_pay_local,payment.currency_code) }}</dd></div><div><dt class="text-slate-500">Échéance</dt><dd>{{ formatDate(payment.payment_due_date) }}</dd></div></dl>
+              <p class="mt-3 break-all text-xs text-slate-600">Référence · {{ payment.payment_reference || 'Non disponible' }}</p>
+            </article>
+          </div>
         </div>
 
         <p class="text-xs leading-5 text-slate-500">
@@ -103,10 +113,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { IconInfoCircle, IconReceipt } from '@tabler/icons-vue'
 
 import type { BillingMode, LicensePaymentSummary } from '@/service/LicenseService'
+import { formatBusinessDate, formatBusinessMoney, paymentStatusLabel, paymentStatusClasses } from '@/utils/licensePresentation'
 
 const props = defineProps<{
   payments?: LicensePaymentSummary[]
@@ -114,6 +125,14 @@ const props = defineProps<{
 }>()
 
 const payments = computed(() => props.payments ?? [])
+const statusFilter = ref('all')
+const filteredPayments = computed(() => payments.value.filter(payment => {
+  const billing = String(payment.billing_status || '').toUpperCase()
+  if (statusFilter.value === 'pending') return ['PENDING','OVERDUE','PROCESSING'].includes(billing)
+  if (statusFilter.value === 'settled') return billing === 'COMPLETED'
+  if (statusFilter.value === 'attention') return ['FAILED','OVERDUE','PARTIAL','PARTIALLY_PAID'].includes(billing)
+  return true
+}))
 
 const billingModeLabel = computed(() => {
   if (props.billingMode === 'PREPAID') return 'Prépayé'
@@ -121,63 +140,10 @@ const billingModeLabel = computed(() => {
   return props.billingMode || 'Mode non disponible'
 })
 
-function formatDate(value?: string | null): string {
-  if (!value) return 'Non disponible'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return 'Non disponible'
-  return new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium' }).format(date)
-}
-
-function formatMoney(value?: string | number | null, currency?: string | null): string {
-  if (value === null || value === undefined || value === '') return 'Non disponible'
-  const amount = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(amount)) return String(value)
-
-  const code = currency?.trim().toUpperCase()
-  if (!code) return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(amount)
-
-  try {
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency: code,
-      maximumFractionDigits: 2,
-    }).format(amount)
-  } catch {
-    return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(amount)} ${code}`
-  }
-}
-
-function statusLabel(value?: string | null): string {
-  if (!value) return 'Non disponible'
-  const labels: Record<string, string> = {
-    PENDING: 'En attente',
-    PENDING_PAYMENT: 'Paiement en attente',
-    PROCESSING: 'En traitement',
-    PARTIAL: 'Partiel',
-    PARTIALLY_PAID: 'Partiellement payé',
-    COMPLETED: 'Confirmé',
-    PAID: 'Payé',
-    FAILED: 'Échoué',
-    CANCELLED: 'Annulé',
-    OVERDUE: 'En retard',
-    REFUNDED: 'Remboursé',
-  }
-  return labels[value] ?? value.replaceAll('_', ' ')
-}
-
-function statusClasses(value?: string | null): string {
-  const normalized = value?.toUpperCase()
-  if (normalized === 'COMPLETED' || normalized === 'PAID') {
-    return 'border-emerald-200 bg-emerald-50 text-emerald-700'
-  }
-  if (normalized === 'FAILED' || normalized === 'CANCELLED' || normalized === 'OVERDUE') {
-    return 'border-rose-200 bg-rose-50 text-rose-700'
-  }
-  if (normalized === 'PARTIAL' || normalized === 'PARTIALLY_PAID') {
-    return 'border-amber-200 bg-amber-50 text-amber-700'
-  }
-  return 'border-slate-200 bg-slate-50 text-slate-700'
-}
+function formatDate(value?: string | null): string { return formatBusinessDate(value) }
+function formatMoney(value?: string | number | null, currency?: string | null): string { return formatBusinessMoney(value, currency) }
+function statusLabel(value?: string | null): string { return paymentStatusLabel(value) }
+function statusClasses(value?: string | null): string { return paymentStatusClasses(value) }
 
 function paymentKey(payment: LicensePaymentSummary, index: number): string {
   return String(

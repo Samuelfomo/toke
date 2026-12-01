@@ -109,6 +109,28 @@ export default class TenantCacheService {
     return Object.keys(this.cache);
   }
 
+  /** Migration inventory: inspect the published cache without repairing or rewriting it. */
+  public static async publishedDatabaseIdentities() {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.cacheFile, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new Error('TENANT_MIGRATION_CACHE_UNREADABLE');
+    }
+    try {
+      const data = JSON.parse(raw) as TenantCache;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+      return Object.entries(data).map(([subdomain, entry]) => {
+        if (!entry || !subdomain || !entry.reference || !entry.database || !entry.username)
+          throw new Error();
+        return { subdomain, reference: entry.reference, database: entry.database, username: entry.username };
+      });
+    } catch {
+      throw new Error('TENANT_MIGRATION_CACHE_INVALID');
+    }
+  }
+
   /**
    * Recherche une entrée dans le cache par une propriété spécifique des données
    * @param searchFn - Fonction de recherche qui retourne true si l'entrée correspond

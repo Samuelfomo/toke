@@ -8,6 +8,12 @@ export function memoReadErrorMessage(error: unknown, fallback: string): string {
   } | null;
   const code = value?.code ?? value?.payload?.error?.code ?? value?.response?.data?.error?.code;
   const status = value?.status ?? value?.response?.status;
+  if (status === 413 || code === 'memo_media_too_large')
+    return 'Téléversement trop volumineux. Maximum 10 Mo par fichier et 25 Mo par envoi.';
+  if (status === 415 || code === 'memo_media_type_invalid')
+    return 'Le contenu d’un fichier ne correspond pas à un format autorisé.';
+  if (code === 'memo_media_unavailable')
+    return 'Les pièces jointes ne sont pas encore disponibles pour cette entreprise.';
 
   if (code === 'memo_permissions_pending')
     return 'La consultation des mémos n’est pas encore activée sur ce serveur.';

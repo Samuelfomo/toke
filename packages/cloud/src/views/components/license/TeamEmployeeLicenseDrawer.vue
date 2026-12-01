@@ -50,13 +50,13 @@
               <div class="flex items-start justify-between gap-4">
                 <div>
                   <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">État contractuel</p>
-                  <p class="mt-1 text-lg font-bold text-slate-900">{{ label(license.contractual_status) }}</p>
+                  <p class="mt-1 text-lg font-bold text-slate-900">{{ businessStatusLabel(license.contractual_status) }}</p>
                 </div>
                 <span
                     class="rounded-full px-3 py-1 text-xs font-bold"
-                    :class="statusClass(license.contractual_status)"
+                    :class="licenseStatusClasses(license.contractual_status)"
                 >
-                  {{ label(license.computed_billing_status || license.contractual_status) }}
+                  {{ businessStatusLabel(license.computed_billing_status) }}
                 </span>
               </div>
             </div>
@@ -104,6 +104,7 @@
 import { computed, watch } from 'vue'
 
 import { useLicenseStore } from '@/stores/licenseStore'
+import { businessStatusLabel, formatBusinessDate, licenseStatusClasses } from '@/utils/licensePresentation'
 
 interface TeamLicenseEmployee {
   guid: string
@@ -146,24 +147,5 @@ watch(
     { immediate: true },
 )
 
-const label = (value?: string | null) => value ? value.replaceAll('_', ' ') : 'Non renseigné'
-
-const statusClass = (value?: string | null) => {
-  const normalized = String(value ?? '').toUpperCase()
-  if (normalized.includes('ACTIVE') || normalized.includes('PAID')) return 'bg-emerald-100 text-emerald-700'
-  if (normalized.includes('PENDING') || normalized.includes('GRACE')) return 'bg-amber-100 text-amber-700'
-  if (normalized.includes('EXPIRED') || normalized.includes('SUSPEND') || normalized.includes('INACTIVE')) return 'bg-rose-100 text-rose-700'
-  return 'bg-slate-100 text-slate-600'
-}
-
-const formatDate = (value?: string | null) => {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '—'
-  return new Intl.DateTimeFormat('fr-FR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date)
-}
+const formatDate = (value?: string | null) => formatBusinessDate(value)
 </script>

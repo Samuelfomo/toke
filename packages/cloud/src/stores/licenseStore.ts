@@ -22,7 +22,7 @@ export const useLicenseStore = defineStore('license', () => {
   const renewalPreview = ref<RenewalPreviewData | null>(null)
   const paymentMethods = ref<PaymentMethodData[]>([])
   const renewalPrepareResult = ref<RenewalPrepareData | null>(null)
-  const renewalPrepareAction = ref<{ licenseGuid: string; paymentMethodGuid: string; idempotencyKey: string } | null>(null)
+  const renewalPrepareAction = ref<{ licenseGuid: string; paymentMethodGuid: string; months: number; seats: number; idempotencyKey: string } | null>(null)
 
   const loading = ref(false)
   const myLicenseLoading = ref(false)
@@ -42,6 +42,9 @@ export const useLicenseStore = defineStore('license', () => {
   const renewalPrepareError = ref<string | null>(null)
 
   const loadedTenantGuid = ref<string | number | null>(null)
+  const tenantVersions = new Map<string, number>()
+  const employeeVersions = new Map<string, number>()
+  let organizationVersion = 0
   const loadedEmployeeGuid = ref<string | number | null>(null)
   const loadedOrganizationLicenseGuid = ref<string | number | null>(null)
   const organizationOffset = ref(0)
@@ -55,18 +58,20 @@ export const useLicenseStore = defineStore('license', () => {
   async function loadTenantLicenseStatus(tenantGuid: string | number, force = false) {
     if (!force && loadedTenantGuid.value === tenantGuid && status.value) return status.value
 
+    const requestVersion = (tenantVersions.get(String(tenantGuid)) ?? 0) + 1
+    tenantVersions.set(String(tenantGuid), requestVersion)
     loading.value = true
     error.value = null
     errorCode.value = null
 
     try {
       const response = await LicenseService.getTenantLicenseStatus(tenantGuid)
+      if (tenantVersions.get(String(tenantGuid)) !== requestVersion) return status.value
       status.value = response?.data ?? null
       loadedTenantGuid.value = tenantGuid
       return status.value
     } catch (cause) {
-      status.value = null
-      loadedTenantGuid.value = null
+      if (tenantVersions.get(String(tenantGuid)) === requestVersion) { status.value = null; loadedTenantGuid.value = null }
       if (cause instanceof ApiClientError) {
         error.value = cause.message
         errorCode.value = cause.code
@@ -81,6 +86,8 @@ export const useLicenseStore = defineStore('license', () => {
   }
 
   async function loadMyLicense(employeeGuid: string | number, force = false) {
+    const requestVersion = (employeeVersions.get(`self:${employeeGuid}`) ?? 0) + 1
+    employeeVersions.set(`self:${employeeGuid}`, requestVersion)
     if (!force && loadedEmployeeGuid.value === employeeGuid && myLicense.value) return myLicense.value
 
     myLicenseLoading.value = true
@@ -89,6 +96,7 @@ export const useLicenseStore = defineStore('license', () => {
 
     try {
       const response = await LicenseService.getEmployeeLicense(employeeGuid)
+      if (employeeVersions.get(`self:${employeeGuid}`) !== requestVersion) return myLicense.value
       myLicense.value = response?.data ?? null
       loadedEmployeeGuid.value = employeeGuid
       return myLicense.value
@@ -109,12 +117,16 @@ export const useLicenseStore = defineStore('license', () => {
   }
 
   async function loadTeamEmployeeLicense(employeeGuid: string | number, force = false) {
-    const key = String(employeeGuid)
+    const tenantKey = String(loadedTenantGuid.value ?? 'unknown')
+    const key = `${tenantKey}:${employeeGuid}`
 
+    if (teamLicenseLoading.value[key]) return null
     if (!force && Object.prototype.hasOwnProperty.call(teamLicenses.value, key)) {
       return teamLicenses.value[key]
     }
 
+    const requestVersion = (employeeVersions.get(key) ?? 0) + 1
+    employeeVersions.set(key, requestVersion)
     teamLicenseLoading.value = {
       ...teamLicenseLoading.value,
       [key]: true,
@@ -127,12 +139,14 @@ export const useLicenseStore = defineStore('license', () => {
     try {
       const response = await LicenseService.getEmployeeLicense(employeeGuid)
       const value = response?.data ?? null
+      if (employeeVersions.get(key) !== requestVersion) return teamLicenses.value[key] ?? null
       teamLicenses.value = {
         ...teamLicenses.value,
         [key]: value,
       }
       return value
     } catch (cause) {
+      if (employeeVersions.get(key) !== requestVersion) return teamLicenses.value[key] ?? null
       if (cause instanceof ApiClientError && cause.status === 404) {
         teamLicenses.value = {
           ...teamLicenses.value,
@@ -167,12 +181,15 @@ export const useLicenseStore = defineStore('license', () => {
   function clearTeamLicense(employeeGuid?: string | number) {
     if (employeeGuid === undefined) {
       teamLicenses.value = {}
+      employeeVersions.clear()
       teamLicenseLoading.value = {}
       teamLicenseErrors.value = {}
       return
     }
 
-    const key = String(employeeGuid)
+    const tenantKey = String(loadedTenantGuid.value ?? 'unknown')
+    const key = `${tenantKey}:${employeeGuid}`
+    employeeVersions.set(key, (employeeVersions.get(key) ?? 0) + 1)
     const licensesState = { ...teamLicenses.value }
     const loadingState = { ...teamLicenseLoading.value }
     const errorsState = { ...teamLicenseErrors.value }
@@ -188,33 +205,39 @@ export const useLicenseStore = defineStore('license', () => {
     globalLicenseGuid: string | number,
     options: { offset?: number; limit?: number; force?: boolean } = {},
   ) {
+    const tenantKey = String(loadedTenantGuid.value ?? 'unknown')
+    const cacheKey = `${tenantKey}:${globalLicenseGuid}`
     const offset = options.offset ?? organizationOffset.value
     const limit = options.limit ?? organizationLimit.value
     const force = options.force ?? false
 
     if (!force
-      && loadedOrganizationLicenseGuid.value === globalLicenseGuid
+      && loadedOrganizationLicenseGuid.value === cacheKey
       && organizationOffset.value === offset
       && organizationLimit.value === limit
       && organizationLicenses.value.length > 0) {
       return organizationLicenses.value
     }
 
+    if (organizationLicensesLoading.value) return organizationLicenses.value
+    const requestVersion = ++organizationVersion
     organizationLicensesLoading.value = true
     organizationLicensesError.value = null
     organizationLicensesErrorCode.value = null
 
     try {
       const response = await LicenseService.getOrganizationEmployeeLicenses(globalLicenseGuid, offset, limit)
+      if (requestVersion !== organizationVersion) return organizationLicenses.value
       organizationLicenses.value = response?.data?.items ?? []
       organizationLicenseCount.value = response?.data?.count
         ?? response?.data?.pagination?.count
         ?? organizationLicenses.value.length
-      loadedOrganizationLicenseGuid.value = globalLicenseGuid
+      loadedOrganizationLicenseGuid.value = cacheKey
       organizationOffset.value = offset
       organizationLimit.value = limit
       return organizationLicenses.value
     } catch (cause) {
+      if (requestVersion !== organizationVersion) return organizationLicenses.value
       organizationLicenses.value = []
       organizationLicenseCount.value = 0
       loadedOrganizationLicenseGuid.value = null
@@ -234,24 +257,27 @@ export const useLicenseStore = defineStore('license', () => {
   }
 
   let renewalPreviewSequence = 0
+  let renewalPreviewFingerprint = ''
   async function loadRenewalPreview(licenseGuid: string | number, force = false, choices?: { billing_cycle_months?: number; requested_seats?: number }) {
     if (!force && !choices && loadedRenewalLicenseGuid.value === licenseGuid && renewalPreview.value) {
       return renewalPreview.value
     }
 
     const previewSequence = ++renewalPreviewSequence
+    const fingerprint = `${licenseGuid}:${choices?.billing_cycle_months ?? ''}:${choices?.requested_seats ?? ''}`
+    renewalPreviewFingerprint = fingerprint
     renewalPreviewLoading.value = true
     renewalError.value = null
     renewalErrorCode.value = null
 
     try {
       const response = await LicenseService.getRenewalPreview(licenseGuid, choices)
-      if (previewSequence !== renewalPreviewSequence) return renewalPreview.value
+      if (previewSequence !== renewalPreviewSequence || renewalPreviewFingerprint !== fingerprint) return renewalPreview.value
       renewalPreview.value = response?.data ?? null
       loadedRenewalLicenseGuid.value = licenseGuid
       return renewalPreview.value
     } catch (cause) {
-      if (previewSequence !== renewalPreviewSequence) return renewalPreview.value
+      if (previewSequence !== renewalPreviewSequence || renewalPreviewFingerprint !== fingerprint) return renewalPreview.value
       renewalPreview.value = null
       loadedRenewalLicenseGuid.value = null
       renewalError.value = 'Les informations de renouvellement sont momentanément indisponibles.'
@@ -285,11 +311,12 @@ export const useLicenseStore = defineStore('license', () => {
     }
   }
 
-  function getRenewalIdempotencyKey(licenseGuid: string | number, paymentMethodGuid: string | number): string {
+  function getRenewalIdempotencyKey(licenseGuid: string | number, paymentMethodGuid: string | number, months: number, seats: number): string {
     const license = String(licenseGuid)
     const method = String(paymentMethodGuid)
     const current = renewalPrepareAction.value
-    if (current && current.licenseGuid === license && current.paymentMethodGuid === method) {
+    if (current && (current.licenseGuid !== license || current.paymentMethodGuid !== method || current.months !== months || current.seats !== seats)) throw new Error('Une demande de renouvellement précédente reste indéterminée.')
+    if (current) {
       return current.idempotencyKey
     }
 
@@ -297,7 +324,7 @@ export const useLicenseStore = defineStore('license', () => {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`
     const idempotencyKey = `RENEWAL_${uuid}`
-    renewalPrepareAction.value = { licenseGuid: license, paymentMethodGuid: method, idempotencyKey }
+    renewalPrepareAction.value = { licenseGuid: license, paymentMethodGuid: method, months, seats, idempotencyKey }
     return idempotencyKey
   }
 
@@ -308,7 +335,7 @@ export const useLicenseStore = defineStore('license', () => {
     renewalPrepareError.value = null
 
     try {
-      const idempotencyKey = getRenewalIdempotencyKey(licenseGuid, paymentMethodGuid)
+      const idempotencyKey = getRenewalIdempotencyKey(licenseGuid, paymentMethodGuid, choices.billing_cycle_months, choices.requested_seats)
       const response = await LicenseService.prepareRenewal(licenseGuid, {
         payment_method_guid: paymentMethodGuid,
         idempotency_key: idempotencyKey,
@@ -362,6 +389,9 @@ export const useLicenseStore = defineStore('license', () => {
     renewalErrorCode.value = null
     renewalPrepareError.value = null
 
+    tenantVersions.clear()
+    employeeVersions.clear()
+    organizationVersion += 1
     loadedTenantGuid.value = null
     loadedEmployeeGuid.value = null
     loadedOrganizationLicenseGuid.value = null

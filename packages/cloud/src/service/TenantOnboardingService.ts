@@ -142,6 +142,7 @@ export class TenantOnboardingError extends Error {
 
 const onboardingClient: AxiosInstance = axios.create({
   baseURL,
+  timeout: 20000,
   headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
 })
 
@@ -323,9 +324,9 @@ const normalizePaymentAttempt = (payload: unknown): OnboardingPaymentAttemptView
     completedAt: stringOrNull(attempt.completed_at),
     failedAt: stringOrNull(attempt.failed_at),
     replayed: body.replayed === true,
-    financialSettlement: stringOrNull(body.financial_settlement),
-    reconciliationRequired: body.reconciliation_required === true,
-    noticeCode: stringOrNull(body.notice_code),
+    financialSettlement: stringOrNull(body.financial_settlement ?? attempt.financial_settlement),
+    reconciliationRequired: (body.reconciliation_required ?? attempt.reconciliation_required) === true,
+    noticeCode: stringOrNull(body.notice_code ?? attempt.notice_code),
     raw: body,
   }
 }
@@ -333,9 +334,10 @@ const normalizePaymentAttempt = (payload: unknown): OnboardingPaymentAttemptView
 const normalizePaymentAttempts = (payload: unknown): { paymentTransactionGuid: OnboardingGuid | null; attempts: OnboardingPaymentAttemptView[] } => {
   const body = unwrap(payload)
   const paymentTransactionGuid = guidOrNull(body.payment_transaction_guid)
-  const attempts = Array.isArray(body.attempts)
-    ? body.attempts.map((attempt) => normalizePaymentAttempt({ success: true, data: { attempt } }))
-    : []
+  if (!Array.isArray(body.attempts)) throw new TenantOnboardingError({
+    message: 'La liste des tentatives de paiement est indisponible.',
+  })
+  const attempts = body.attempts.map((attempt) => normalizePaymentAttempt({ success: true, data: { attempt } }))
   return { paymentTransactionGuid, attempts }
 }
 
