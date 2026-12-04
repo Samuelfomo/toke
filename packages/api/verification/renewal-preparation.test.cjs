@@ -16,7 +16,7 @@ const assert = require('node:assert/strict'),
     ]) {
       const file =
         name.startsWith('renewal-') && name !== 'renewal-amounts'
-          ? path.join(__dirname, '../master/database', 'db.' + name + '.ts')
+          ? path.join(__dirname, '../src/master/database/base_model', 'db.' + name + '.ts')
           : path.join(__dirname, 'fixtures', name + '.ts');
       let source = stripTypeScriptTypes(fs.readFileSync(file, 'utf8'))
         .replace(

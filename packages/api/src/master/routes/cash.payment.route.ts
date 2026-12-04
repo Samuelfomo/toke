@@ -5,18 +5,16 @@ import Ensure from '../../middle/ensured-routes.js';
 import R from '../../tools/response.js';
 import { CashConfirmationError } from '../services/cash-payment-confirmation.js';
 import CashPayment from '../class/CashPayment.js';
+import { ServerAuth } from '../../middle/server-auth.js';
 
 const router = Router();
-// User authorization belongs to the integrating application.
-// actor_user_guid is an audit field, not proof of identity or authorization.
-router.post('/:transactionGuid/confirm', Ensure.post(), async (req: Request, res: Response) => {
+router.post('/:transactionGuid/confirm', Ensure.post(), ServerAuth.requirePermission('CONFIRM_CASH_PAYMENT'), async (req: Request, res: Response) => {
   try {
     const guid = String(req.params.transactionGuid);
     if (!/^[1-9][0-9]{5}$/.test(guid)) throw new CashConfirmationError('Invalid transaction GUID');
     const body = req.body;
     if (
       !body ||
-      typeof body.actor_user_guid !== 'string' ||
       typeof body.amount_local !== 'string' ||
       typeof body.currency_code !== 'string' ||
       typeof body.receipt_reference !== 'string' ||
@@ -30,6 +28,8 @@ router.post('/:transactionGuid/confirm', Ensure.post(), async (req: Request, res
     ) {
       throw new CashConfirmationError('received_at must be an ISO timestamp with timezone');
     }
+    const callerId = (req as any).client?.id;
+    if (!Number.isInteger(callerId) || callerId < 1) throw new CashConfirmationError('Authenticated service identity unavailable');
     const result = await new CashPayment().confirm(
       {
         transactionGuid: Number(guid),
@@ -41,7 +41,7 @@ router.post('/:transactionGuid/confirm', Ensure.post(), async (req: Request, res
         idempotencyKey: body.idempotency_key,
         receivedAt: new Date(body.received_at),
       },
-      { actorUserGuid: body.actor_user_guid },
+      { actorUserGuid: String(callerId) },
     );
     return R.handleSuccess(res, result);
   } catch (error: any) {

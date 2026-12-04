@@ -25,6 +25,7 @@ import Revision from '../../tools/revision.js';
 import { tableName } from '../../utils/response.model.js';
 import { LicenseSubscriptionInputError } from '../class/license-subscription-input.js';
 import { LicenseSubscriptionError } from '../database/base_model/db.license-subscription.js';
+import { ServerAuth } from '../../middle/server-auth.js';
 
 const router = Router();
 
@@ -519,7 +520,7 @@ router.post('/', Ensure.post(), async (req: Request, res: Response) => {
 /**
  * PUT /:guid - Modifier une licence globale par GUID
  */
-router.put('/:guid', Ensure.put(), async (req: Request, res: Response) => {
+router.put('/:guid', Ensure.put(), ServerAuth.requirePermission('UPDATE_GLOBAL_LICENSE'), async (req: Request, res: Response) => {
   try {
     const validGuid = GL.validateGlobalLicenseGuid(req.params.guid);
 

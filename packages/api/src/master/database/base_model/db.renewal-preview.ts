@@ -2,6 +2,8 @@ import type { Sequelize } from 'sequelize';
 import { Transaction } from 'sequelize';
 
 import { monthlySeatCount } from '../../services/monthly-usage.js';
+import { renewalAmounts } from '../../services/renewal-amounts.js';
+import { normalizationTrace } from '../../services/payable-amount.js';
 import { renewalSelection, type RenewalSelection } from '../../services/renewal-selection.js';
 
 import ActivityMonitoringDb from './db.activity-monitoring.js';
@@ -79,7 +81,8 @@ export async function calculateRenewalPreview(
    ((CAST(:start AS timestamptz) AT TIME ZONE :zone) + make_interval(months => CAST(:months AS integer))) AT TIME ZONE :zone AS period_end,
    ((CAST(:start AS timestamptz) AT TIME ZONE :zone) + INTERVAL '7 days') AT TIME ZONE :zone AS payment_due_date,
    (CAST(:anchor AS timestamptz) AT TIME ZONE :zone)=date_trunc('day',CAST(:anchor AS timestamptz) AT TIME ZONE :zone)
-   AND CAST(:start AS timestamptz)=((CAST(:anchor AS timestamptz) AT TIME ZONE :zone)+make_interval(months => CAST(:old_months AS integer))) AT TIME ZONE :zone AS current_period_coherent`,
+   AND CAST(:start AS timestamptz)=((CAST(:anchor AS timestamptz) AT TIME ZONE :zone)+make_interval(months => CAST(:old_months AS integer))) AT TIME ZONE :zone AS current_period_coherent,
+   CAST(:start AS timestamptz)<=CURRENT_TIMESTAMP AS period_started`,
       {
         start: license.current_period_end,
         months,
@@ -143,6 +146,14 @@ export async function calculateRenewalPreview(
   } catch (error: any) {
     throw new RenewalPreviewError(error.message);
   }
+  const unitPriceLocal = renewalAmounts(String(license.base_price_usd), pricing.rate, [], pricing.currency).baseLocal;
+  const paymentMethods = await rows(
+    `SELECT guid,code,name,method_type FROM xa_payment_method
+     WHERE active=true AND :currency=ANY(supported_currencies)
+       AND CAST(:amount AS numeric)>=min_amount_usd AND CAST(:amount AS numeric)<=max_amount_usd
+     ORDER BY guid`,
+    { currency: pricing.currency, amount: pricing.amounts.totalUsd },
+  );
   return {
     license_guid: licenseGuid,
     period_start: period.period_start,
@@ -161,6 +172,10 @@ export async function calculateRenewalPreview(
     reference_employees: employees.map((e) => ({
       employee_license_guid: e.employee_license_guid,
       active_days: e.active_days,
+      contractual_status: e.contractual_status,
+      last_activity: e.last_activity,
+      active_days_last_7_days: e.active_days_last_7_days,
+      active_days_with_last_signal_during_leave: e.active_days_with_last_signal_during_leave,
     })),
     billing_activity_rule: 'AT_LEAST_ONE_SIGNAL_IN_CYCLE',
     data_completeness: 'NOT_ATTESTED',
@@ -171,8 +186,17 @@ export async function calculateRenewalPreview(
     maximum_seats: 32767,
     allowed_billing_cycle_months: [1, 3, 6, 12],
     unit_price_usd: String(license.base_price_usd),
+    unit_price_local: unitPriceLocal,
+    available_payment_methods: paymentMethods.map((method) => ({
+      code: method.code,
+      name: method.name,
+      method_type: method.method_type,
+    })),
     subtotal_usd: subtotal,
     amounts: pricing.amounts,
+    local_rounding: normalizationTrace(
+      pricing.amounts.baseLocal, pricing.amounts.taxLocal, pricing.amounts.totalLocal, pricing.currency,
+    ),
     subtotal_local: pricing.amounts.baseLocal,
     tax_amount_local: pricing.amounts.taxLocal,
     total_amount_local: pricing.amounts.totalLocal,
@@ -187,7 +211,7 @@ export async function calculateRenewalPreview(
       tax_rate: String(t.tax_rate),
       tax_type: t.tax_type,
     })),
-    reconciliation_required: false,
+    reconciliation_required: period.period_started === true,
     warning:
       'Estimate only; selected future capacity is not a retrospective usage invoice. Missing signals are not proof of no usage.',
 

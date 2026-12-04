@@ -17,9 +17,9 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(
-  source('master/model/RenewalModel.ts') +
+  source('src/master/model/RenewalModel.ts') +
     '\n' +
-    source('master/class/Renewal.ts') +
+    source('src/master/class/Renewal.ts') +
     '\nglobalThis.Business=Renewal;',
   ctx,
 );
@@ -54,8 +54,8 @@ vm.runInContext(
   };
   await assert.rejects(() => business.prepare(100020, body), /Reconciliation/);
   for (const dir of ['database', 'model', 'class', 'routes', 'services'])
-    for (const file of fs.readdirSync(path.join(root, 'master', dir))) {
-      const text = read(`master/${dir}/${file}`);
+    for (const file of fs.readdirSync(path.join(root, 'src/master', dir))) {
+      const text = read(`src/master/${dir}/${file}`);
       stripTypeScriptTypes(text, { mode: 'transform' });
       if (dir !== 'database')
         assert(
@@ -63,17 +63,17 @@ vm.runInContext(
           `SQL outside DBD: ${file}`,
         );
     }
-  const route = read('master/routes/renewal.route.ts');
+  const route = read('src/master/routes/renewal.route.ts');
   assert(!route.includes('TableInitializer'));
   assert(!route.includes('.sequelize'));
   assert(route.includes("'/:licenseGuid/preview'"));
   assert(route.includes("'/:licenseGuid/prepare'"));
   assert(
-    read('master/services/renewal-preview.ts').includes("from '../database/db.renewal-preview.js'"),
+    read('src/master/services/renewal-preview.ts').includes("from '../database/base_model/db.renewal-preview.js'"),
   );
   assert(
-    read('master/services/renewal-preparation.ts').includes(
-      "from '../database/db.renewal-preparation.js'",
+    read('src/master/services/renewal-preparation.ts').includes(
+      "from '../database/base_model/db.renewal-preparation.js'",
     ),
   );
   console.log(

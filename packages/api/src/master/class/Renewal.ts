@@ -34,6 +34,20 @@ export default class Renewal extends RenewalModel {
       throw new RenewalPreparationError(error.message);
     }
   }
+  async issueNotice(value: unknown, input: Record<string, any>) {
+    const guid = String(value);
+    if (!/^[1-9][0-9]{5}$/.test(guid)) throw new RenewalPreviewError('Invalid license GUID');
+    if (!/^[A-Za-z0-9._:-]{16,128}$/.test(String(input?.idempotency_key ?? '')) ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(String(input?.actor_guid ?? '')) ||
+      !input?.snapshot || typeof input.snapshot !== 'object' || Array.isArray(input.snapshot))
+      throw new RenewalPreviewError('Invalid notice issuance request');
+    return await this.data.issueNotice(Number(guid), input.idempotency_key, input.actor_guid, input.snapshot);
+  }
+  async latestNotice(value: unknown) {
+    const guid = String(value);
+    if (!/^[1-9][0-9]{5}$/.test(guid)) throw new RenewalPreviewError('Invalid license GUID');
+    return await this.data.latestNotice(Number(guid));
+  }
   private preparationJSON(row: Record<string, any>) {
     const s = row.snapshot ?? {};
     return {

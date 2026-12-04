@@ -367,6 +367,10 @@
 
                   <div v-else-if="licenseStore.myLicenseErrorCode === 'employee_license_not_found'" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Aucune licence individuelle confirmée.</div>
 
+                  <div v-else-if="!hasVerifiedManagerSession()" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                    La consultation des licences nécessite une session TOKÉ directe vérifiée. Elle n’est pas disponible dans un contexte intégrateur.
+                  </div>
+
                   <div v-else-if="myLicense" class="space-y-4">
                     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                       <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -464,6 +468,12 @@
                     </div>
                   </div>
                 </div>
+
+                <RenewalNoticeExport
+                    v-if="canExportTeamRenewal"
+                    audience="manager"
+                    :license-guid="personalGlobalLicense?.guid"
+                />
 
                 <div v-if="canViewOrganizationLicense" class="border-t border-slate-100 px-5 py-5 sm:px-6">
                   <div class="mb-4">
@@ -575,6 +585,14 @@
                   @change-options="changeRenewalOptions"
               />
 
+              <RenewalNoticeExport
+                  v-if="canExportOrganizationRenewal && primaryLicense?.license_guid"
+                  audience="admin"
+                  :license-guid="primaryLicense.license_guid"
+                  :billing-cycle-months="licenseStore.renewalPreview?.billing_cycle_months"
+                  :requested-seats="licenseStore.renewalPreview?.requested_seats"
+              />
+
               <OrganizationEmployeeLicenses
                   v-if="canViewOrganizationLicense && primaryLicense?.license_guid"
                   :licenses="licenseStore.organizationLicenses"
@@ -679,7 +697,9 @@ import Footer from '@/views/components/footer.vue'
 import OrganizationEmployeeLicenses from '@/views/components/license/OrganizationEmployeeLicenses.vue'
 import LicensePaymentsOverview from '@/views/components/license/LicensePaymentsOverview.vue'
 import LicenseRenewalPanel from '@/views/components/license/LicenseRenewalPanel.vue'
+import RenewalNoticeExport from '@/views/components/license/RenewalNoticeExport.vue'
 import { businessStatusLabel, formatBusinessDate } from '@/utils/licensePresentation'
+import { integratorStorage } from '@/service/IntegratorService'
 import HeadBuilder from '@/utils/HeadBuilder'
 import {useUserStore} from '@/stores/userStore'
 import {useLicenseStore} from '@/stores/licenseStore'
@@ -721,15 +741,15 @@ const normalizedRoleCodes = computed(() =>
 )
 
 const canViewOrganizationLicense = computed(() => {
-  const roleCodes = normalizedRoleCodes.value
-  return roleCodes.some((code) =>
-      code === 'RH' ||
-      code === 'HR' ||
-      code.includes('HUMAN_RESOURCES') ||
-      code.includes('RESSOURCES_HUMAINES') ||
-      code.includes('ADMIN')
-  )
+  return normalizedRoleCodes.value.includes('ADMIN-RH') && hasVerifiedManagerSession()
 })
+
+const canExportOrganizationRenewal = computed(() => canViewOrganizationLicense.value)
+const canExportTeamRenewal = computed(() =>
+    !normalizedRoleCodes.value.includes('ADMIN-RH') &&
+    hasVerifiedManagerSession() &&
+    normalizedRoleCodes.value.some((code) => code === 'MANAGER' || code.startsWith('MANAGER_') || code.startsWith('MANAGER-')),
+)
 
 const primaryLicense = computed(() => licenseStore.primaryLicense)
 
@@ -767,6 +787,12 @@ function formatDate(value?: string | null): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'Non disponible'
   return formatBusinessDate(value, tenant.value?.timezone)
+}
+
+function hasVerifiedManagerSession(): boolean {
+  if (typeof window === 'undefined' || integratorStorage.context()) return false
+  const token = localStorage.getItem('auth_token') || ''
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token)
 }
 
 async function loadLicenseStatus(force = false): Promise<void> {
@@ -832,6 +858,7 @@ async function loadOrganizationLicenses(force = false): Promise<void> {
 }
 
 async function loadMyLicense(force = false): Promise<void> {
+  if (!hasVerifiedManagerSession()) return
   const employeeGuid = userStore.user?.guid
   if (!employeeGuid) return
 

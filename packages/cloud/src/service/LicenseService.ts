@@ -155,6 +155,43 @@ export interface RenewalPreviewResponse {
   data: RenewalPreviewData
 }
 
+export interface RenewalProjectionEmployee {
+  employee_guid?: string | null
+  name?: string | null
+  employee_code?: string | null
+  team_names?: string[]
+  department?: string | null
+  contractual_status?: string | null
+  billing_status?: string | null
+  activity?: { active_days?: number | null; last_activity?: string | null } | null
+  activity_status?: string | null
+  inclusion_reason?: string | null
+}
+
+export interface RenewalProjectionData {
+  generated_at?: string | null
+  reference?: string | null
+  business_reference?: string | null
+  issuer?: { legal_name?: string | null; address?: string | null; phone?: string | null; email?: string | null; website?: string | null; registration_number?: string | null; tax_number?: string | null }
+  organization?: { name?: string | null; short_name?: string | null; registration_number?: string | null; country_code?: string | null; timezone?: string | null; billing_address?: unknown; billing_email?: string | null; billing_phone?: string | null; tax_number?: string | null }
+  scope?: { role?: string; type?: string; team_financial_allocation?: string }
+  offer?: string | null
+  renewal_duration_months?: number | null
+  current_period?: { start?: string | null; end?: string | null }
+  next_period?: { start?: string | null; end?: string | null }
+  reference_period?: { start?: string | null; end?: string | null; closed?: boolean; completeness?: string; provisional?: boolean }
+  capacity?: { minimum_seats?: number | null; paid_seats?: number | null; proposed_seats?: number | null; suggested_seats?: number | null; active_employees_observed?: number | null } | null
+  financial?: { currency?: string | null; unit_price_usd?: string | number | null; unit_price_local?: string | number | null; subtotal_usd?: string | number | null; subtotal_local?: string | number | null; tax_amount_usd?: string | number | null; tax_amount_local?: string | number | null; total_amount_usd?: string | number | null; total_amount_local?: string | number | null; taxes?: unknown[]; local_rounding?: { policy?: string; delta_cents?: string; calculated_total_local?: string; payable_total_local?: string } | null; payment_due_date?: string | null; grace_days?: number | null; reconciliation_required?: boolean; estimate?: boolean; available_payment_methods?: Array<{ code?: string; name?: string; method_type?: string }> } | null
+  employees?: RenewalProjectionEmployee[]
+  unmatched_historical_activity?: Array<{ employee_guid?: string | null; employee_license_guid?: string | null; employee_code?: string | null; active_days?: number | null }>
+  identity_mapping_complete?: boolean
+  warnings?: string[]
+  data_completeness?: string
+  provisional?: boolean
+}
+
+export interface RenewalProjectionResponse { success: boolean; data: RenewalProjectionData }
+
 export interface RenewalPreparePayload {
   payment_method_guid: string | number
   idempotency_key: string
@@ -278,6 +315,42 @@ export default class LicenseService {
     if (choices?.requested_seats != null) params.set('requested_seats', String(choices.requested_seats))
     return apiRequest<RenewalPreviewResponse>({
       path: `/license-renewals/${encodeURIComponent(String(licenseGuid))}/preview${params.size ? `?${params.toString()}` : ''}`,
+      method: 'GET',
+    })
+  }
+
+  static async getRenewalProjection(
+    licenseGuid: string | number,
+    choices?: { billing_cycle_months?: number; requested_seats?: number; scope?: 'ORGANIZATION' | 'TEAM' },
+  ): Promise<RenewalProjectionResponse> {
+    const params = new URLSearchParams()
+    if (choices?.billing_cycle_months != null) params.set('billing_cycle_months', String(choices.billing_cycle_months))
+    if (choices?.requested_seats != null) params.set('requested_seats', String(choices.requested_seats))
+    if (choices?.scope) params.set('scope', choices.scope)
+    return apiRequest<RenewalProjectionResponse>({
+      path: `/license-renewals/${encodeURIComponent(String(licenseGuid))}/projection${params.size ? `?${params.toString()}` : ''}`,
+      method: 'GET',
+    })
+  }
+
+  static async issueRenewalNotice(
+    licenseGuid: string | number,
+    idempotencyKey: string,
+    choices?: { billing_cycle_months?: number; requested_seats?: number },
+  ): Promise<{ success: boolean; data: { business_reference: string; snapshot: RenewalProjectionData; issued_at: string } }> {
+    return apiRequest({
+      path: `/license-renewals/${encodeURIComponent(String(licenseGuid))}/issue`,
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      data: choices ?? {},
+    })
+  }
+
+  static async getLatestRenewalNotice(
+    licenseGuid: string | number,
+  ): Promise<{ success: boolean; data: { business_reference: string; snapshot: RenewalProjectionData; issued_at: string } | null }> {
+    return apiRequest({
+      path: `/license-renewals/${encodeURIComponent(String(licenseGuid))}/notice/latest`,
       method: 'GET',
     })
   }

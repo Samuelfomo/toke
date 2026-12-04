@@ -67,6 +67,14 @@ export class ServerAuth {
 
       // TODO a supprimer apres les le devs
       if (clientConfig.profile.root) {
+        (req as any).client = {
+          id: clientConfig.id,
+          name: clientConfig.name,
+          token: clientConfig.token,
+          active: clientConfig.active,
+          profile: clientConfig.profile.id,
+          isRoot: true,
+        };
         return next();
       }
 

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict'),
   { stripTypeScriptTypes } = require('node:module');
 (async () => {
   const src = fs.readFileSync(
-    require('node:path').join(__dirname, '../master/database/db.renewal-preview.ts'),
+    require('node:path').join(__dirname, '../src/master/database/base_model/db.renewal-preview.ts'),
     'utf8',
   );
   const { renewalSubtotal, previewRenewal } = await import(
